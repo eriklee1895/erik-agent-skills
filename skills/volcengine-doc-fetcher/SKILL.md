@@ -27,7 +27,7 @@ The Markdown tier only needs `curl`, so it also runs under a plain `python3 scri
 
 ## Native Markdown URL rules (the important part)
 
-A naive "append `.md` to the browser URL" does **not** work on every host. The script encodes these verified rules; understand them when constructing URLs by hand.
+A naive "append `.md` to the browser URL" does **not** work on every host. The script encodes these empirically verified patterns; they are not a documented URL stability guarantee. Prefer the exact link in the product index when available.
 
 | Platform | Browser URL | Canonical Markdown URL |
 |---|---|---|
@@ -45,6 +45,8 @@ Gotcha: on `docs.volcengine.com`, appending `.md` directly to the browser URL (w
 - Per-product library: `https://docs.volcengine.com/docs/zh/<product>/llms.txt` (e.g. `/docs/zh/ark/llms.txt`, `/docs/zh/doubao-voice/llms.txt`) — every page in that product with its exact Markdown URL and a one-line summary.
 - Ark platform: `https://ark.volcengine.com/llms.txt` (index) and `llms-full.txt` (full Markdown of all public Ark docs, ~9 MB); also `sitemap.xml` and `models.json`.
 - When you do not know a page's canonical Markdown URL, find it in the product `llms.txt` instead of guessing the path transform.
+
+Official reference: [Read Ark docs with llms.txt](https://docs.volcengine.com/docs/ark/read-ark-docs-with-llms-txt?lang=zh) describes Ark's index, full-text files, and index-first retrieval. Its statements apply to the Ark documentation site; use each other product's own index for its available links.
 
 ## Fetch strategy (three tiers, cheapest first)
 
