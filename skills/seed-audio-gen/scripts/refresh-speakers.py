@@ -76,7 +76,7 @@ def _scene_sort_key(scene: str) -> tuple[int, str]:
     return (900, scene)
 
 
-def build_speakers_md(speakers: list[dict[str, Any]]) -> str:
+def build_speakers_md(speakers: list[dict[str, Any]], *, fetched_on: date | None = None) -> str:
     """Build a CURATED speakers.md quick reference: Top-N voices per scene.
 
     This is intentionally not a full dump of speakers.json — it is a short,
@@ -86,13 +86,13 @@ def build_speakers_md(speakers: list[dict[str, Any]]) -> str:
     bigtts_count = sum(1 for s in speakers if s["type"] == "bigtts")
     icl_count = sum(1 for s in speakers if s["type"] == "icl")
     total = len(speakers)
-    today = date.today().isoformat()
+    source = f"截至 {fetched_on}" if fetched_on else "本地快照，抓取日期未知"
 
     lines: list[str] = [
         "# seed-tts-2.0 音色速查（精选）",
         "",
         f"> 本表为**精选速查**：每场景按热度列 Top {TOP_VOICES_PER_SCENE}，带试听链接。"
-        f"全量 {total} 个音色（{bigtts_count} bigtts + {icl_count} ICL，截至 {today}，"
+        f"全量 {total} 个音色（{bigtts_count} bigtts + {icl_count} ICL，{source}，"
         f"ListSpeakers ResourceID=seed-tts-2.0）在 `speakers.json`，"
         f"请勿把 speakers.json 读进上下文（约 220KB）；用下列命令查询。",
         "",
@@ -305,13 +305,16 @@ def process_speakers(raw_speakers: list[dict[str, Any]]) -> list[dict[str, Any]]
     return filter_seed_tts_2_voices(processed)
 
 
-def write_speakers_json(speakers: list[dict[str, Any]], path: Path) -> None:
-    """Write speakers.json with 2-space indent, utf-8."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(speakers, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+def write_catalog(speakers: list[dict[str, Any]], *, fetched_on: date | None = None) -> None:
+    """Render and open both outputs before truncating either file."""
+    catalog = json.dumps(speakers, ensure_ascii=False, indent=2) + "\n"
+    guide = build_speakers_md(speakers, fetched_on=fetched_on)
+    SPEAKERS_JSON.parent.mkdir(parents=True, exist_ok=True)
+    with SPEAKERS_JSON.open("a", encoding="utf-8") as data, SPEAKERS_MD.open("a", encoding="utf-8") as md:
+        data.truncate(0)
+        data.write(catalog)
+        md.truncate(0)
+        md.write(guide)
 
 
 def main() -> None:
@@ -333,8 +336,7 @@ def main() -> None:
             die("speakers.json must be a JSON array")
         before = len(processed)
         processed = filter_seed_tts_2_voices(processed)
-        write_speakers_json(processed, SPEAKERS_JSON)
-        SPEAKERS_MD.write_text(build_speakers_md(processed), encoding="utf-8")
+        write_catalog(processed)
         print(
             f"Wrote {SPEAKERS_JSON} and {SPEAKERS_MD} "
             f"(kept {len(processed)}, dropped {before - len(processed)})"
@@ -349,11 +351,7 @@ def main() -> None:
     processed = process_speakers(raw)
     print(f"Processed: {len(processed)} speakers")
 
-    write_speakers_json(processed, SPEAKERS_JSON)
-    print(f"Wrote {SPEAKERS_JSON}")
-
-    SPEAKERS_MD.write_text(build_speakers_md(processed), encoding="utf-8")
-    print(f"Wrote {SPEAKERS_MD}")
+    write_catalog(processed, fetched_on=date.today())
 
     print(f"\nDone. {len(processed)} speakers written to speakers.json + speakers.md")
 

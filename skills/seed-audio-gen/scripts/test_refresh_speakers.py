@@ -1,7 +1,10 @@
 # .agents/skills/seed-audio-gen/scripts/test_refresh_speakers.py
 """Tests for refresh-speakers.build_speakers_md curated quick reference."""
 import importlib.util
+from datetime import date
 from pathlib import Path
+
+import pytest
 
 _MODULE_PATH = Path(__file__).parent / "refresh-speakers.py"
 spec = importlib.util.spec_from_file_location("refresh_speakers", str(_MODULE_PATH))
@@ -42,7 +45,7 @@ def test_top_n_truncation_per_scene():
     assert "本场景共 12 个" in md
     # 只列 Top 5
     assert f"列 Top {mod.TOP_VOICES_PER_SCENE}" in md
-    rows = [l for l in md.splitlines() if l.startswith("| v")]
+    rows = [line for line in md.splitlines() if line.startswith("| v")]
     assert len(rows) == mod.TOP_VOICES_PER_SCENE
     # 按 heat 降序，最高热的在前
     assert "v0" in rows[0]
@@ -102,7 +105,22 @@ def test_description_newlines_collapsed_in_table():
     speakers = [_spk("v1", "客服场景", name="营销小楠 2.0")]
     speakers[0]["description"] = "偏低沉的暖女中音。\n讲起营销策略。"
     md = mod.build_speakers_md(speakers)
-    rows = [l for l in md.splitlines() if "营销小楠" in l]
+    rows = [line for line in md.splitlines() if "营销小楠" in line]
     assert len(rows) == 1
     assert rows[0].startswith("| ")
     assert "讲起营销策略" in rows[0]
+
+
+def test_snapshot_source_and_unwritable_guide(tmp_path, monkeypatch):
+    data = tmp_path / "speakers.json"
+    guide = tmp_path / "speakers.md"
+    monkeypatch.setattr(mod, "SPEAKERS_JSON", data)
+    monkeypatch.setattr(mod, "SPEAKERS_MD", guide)
+    mod.write_catalog([], fetched_on=date(2026, 9, 3))
+    assert "截至 2026-09-03" in guide.read_text()
+    mod.write_catalog([])
+    assert "抓取日期未知" in guide.read_text()
+    monkeypatch.setattr(mod, "SPEAKERS_MD", tmp_path)
+    with pytest.raises(OSError):
+        mod.write_catalog([_spk("new", "通用场景")])
+    assert data.read_text() == "[]\n"
