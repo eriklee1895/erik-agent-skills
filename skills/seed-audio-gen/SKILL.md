@@ -1,65 +1,70 @@
 ---
 name: seed-audio-gen
 description: >
-  用火山方舟豆包 Seed Audio 1.5 生成和编辑音频。用于场景音、广播剧、播客、多人音色参考、图片配音、
-  无声视频看画拟音、已有视频重配对白和配乐、音频分轨或提取特定说话人、视频翻译配音和双语字幕。
+  用火山方舟豆包 Seed Audio 1.5 创作场景音、广播剧、播客、纯音效或配乐，支持多角色音色参考、
+  图片配音、视频拟音与重新配音、音轨分离、提取人声或背景音乐、视频翻译配音和双语字幕。
   Use for performed audio scenes, video-to-audio Foley, multi-voice generation, stem separation and multilingual video dubbing.
 ---
 
 # Seed Audio 1.5
 
-只用 `doubao-seed-audio-1-5-261128`。根据交付目标，按需读取表中对应的场景指南。只要提示词时直接交付脚本。要求逐字长篇朗读、实时流式或 SSML 时优先用专用 TTS。纯器乐、纯环境声也可以生成，歌曲演唱另选能力。
+## 场景速查
 
-| 目标 | 输入与选项 | 交付 |
+按用户要的成品选一行，先读对应的 Reference，再按示例替换文案、文件和语言。只要提示词时直接交付声音脚本，跳过模型调用。
+
+所有场景共用 [`scripts/seed-audio-gen.py`](scripts/seed-audio-gen.py)，固定模型 `doubao-seed-audio-1-5-261128`。在技能目录下设 `SA=scripts/seed-audio-gen.py`。从用户项目执行时，把 `SA` 设为本技能脚本的绝对路径，素材路径相对当前工作目录。
+
+### 已有音频或视频
+
+| 场景 | 先读 Reference | CLI 示例 |
 |---|---|---|
-| [从零创作声音](references/seedaudio-prompt-guide.md) | 提示词，可加 `--image` 或 1–6 个 `--voice` | 一条成品混音 |
-| [保留画面，按新脚本配音或拟音](references/video-foley.md) | 提示词 + `--video`，可叠加 `--voice` | 混音，可带成片 |
-| [保留已有声音，拆出人声、音乐、音效或组合](references/stem-separation.md) | 明确分轨要求 + `--separate`，输入一段 WAV/MP3 | 1–6 条独立音轨 |
-| [保留原片说话人和节奏，换语言](references/video-dubbing.md) | `--dub` + `--target-language`，不传提示词 | 翻配音频，可带成片及源/目标字幕 |
+| **音轨分离** · 拆人声、音乐、音效 | [stem-separation.md](references/stem-separation.md) | `uv run "$SA" '输出三轨，分别为全部对白、背景音乐、环境与动作音效。' --separate mix.wav` |
+| **提取指定说话人** · 单独导出角色台词 | [stem-separation.md](references/stem-separation.md#按台词拆出六条独立人声) | `uv run "$SA" '只提取说“楼下收到！”的人的全部台词。' --separate mix.mp3` |
+| **换配乐前拆轨** · 保留对白与现场声 | [stem-separation.md](references/stem-separation.md#按剪辑目的分轨) | `uv run "$SA" '输出两轨，第一轨合并对白和音效，第二轨仅保留音乐。' --separate mix.wav` |
+| **视频翻译配音** · 翻成日语并输出成片 | [video-dubbing.md](references/video-dubbing.md#自动翻译与双语审校) | `uv run "$SA" --dub "$VIDEO_URL" --target-language ja --include video_url` |
+| **按审定字幕配音** · 已有日语 SRT | [video-dubbing.md](references/video-dubbing.md#用审定的目标语-srt-配音) | `uv run "$SA" --dub "$VIDEO_URL" --target-language ja --custom-subtitle "$JA_SRT_URL" --include video_url` |
+| **视频拟音** · 给静音画面补声音 | [video-foley.md](references/video-foley.md#先标动作再写声音) | `uv run "$SA" '杯子落桌时一声闷响，远处持续有雨声。' --video "$VIDEO_URL" --include video_url` |
+| **视频重新配音** · 新台词与指定音色 | [video-foley.md](references/video-foley.md#指定旁白与音乐进出) | `uv run "$SA" '@音频1 轻声说：“表还在走。”' --video "$VIDEO_URL" --voice narrator.wav --include video_url` |
 
-每次调用只做一种任务。要可编辑的分轨成品，先生成混音，再把本地 WAV 交给 `--separate`。要从视频拆轨，先抽取音频。翻配不会修改画面口型。
+### 从文案、图片或音色创作
 
-## 执行
+| 场景 | 先读 Reference | CLI 示例 |
+|---|---|---|
+| **场景音、广告、播客** · 人声与音效混音 | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md) | `uv run "$SA" '门铃响两下。女声轻声说：“请进。”钢琴渐入。' --include subtitles.srt` |
+| **纯音效、环境声或器乐** | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md#用时间轴控制节奏) | `uv run "$SA" '[0s:12s] 雨打铁皮屋顶，最后两秒渐弱。无人声，无音乐。'` |
+| **图片配音** · 按人物特征选声 | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md) | `uv run "$SA" '画中人笑着说：“好久不见。”' --image portrait.jpg` |
+| **多人对白、跨集音色复用** | [voice-cloning-and-consistency.md](references/voice-cloning-and-consistency.md) | `uv run "$SA" '@音频1 问：“到了吗？” @音频2 答：“快了。”' --voice a.wav --voice b.mp3` |
+| **长篇广播剧、有声书** · 读取时间轴脚本 | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md#长稿和时长控制) | `uv run "$SA" --prompt-file chapter.txt --include subtitles.jsonl` |
+| **查找预置音色、试听** · 本地查询 | [speakers.md](references/speakers.md) | `uv run "$SA" --list-speakers --filter scene=视频配音 --sort heat` |
 
-用 `uv run` 执行本技能的 `scripts/seed-audio-gen.py`。下例以技能目录为基准，实际从用户项目运行时将 `SA` 设为脚本绝对路径。输出默认在当前目录的 `seedaudio-output/`，可用 `-o` 指定。
+需要逐字长篇朗读、实时流式或 SSML 时优先用专用 TTS。歌曲演唱另选能力。
 
-开通方舟模型后配置 `ARK_API_KEY`。依次读取进程环境、当前目录 `.env`、`~/.volcengine.env`。不要输出密钥。`--dry-run` 可离线检查请求，隐藏本地媒体内容和地址查询串，仍会显示提示词。
+## 容易混淆的任务
+
+- **视频拆轨**。先用 `ffmpeg -i film.mp4 -map 0:a:0 -vn -ar 44100 -c:a pcm_s16le mix.wav` 抽取音频，再按上表执行 `--separate`。从零创作并交付分轨时，先生成混音，再以生成的 WAV 为输入拆轨。
+- **视频翻译与重配**。翻译原片对白用 `--dub`，只传视频和翻配选项。根据画面写新台词或补音效用 `--video`，必须有提示词，可加音色。提示词里不用写 `@视频`。两者都要加 `--include video_url` 才会返回成片。翻配不会改变画面口型。
+- **双语字幕**。自动翻配支持中英文源片和 [30 个目标语言代码](references/ark-api.md#语言)。要同时拿到译文和原文 SRT，可用下方命令。若传入审定的 UTF-8 SRT，则跳过翻译，不能同时指定术语或请求字幕输出。
 
 ```bash
-SA=scripts/seed-audio-gen.py
-uv run "$SA" '[0s:12s] 雨声持续，钢琴轻弹。[1s:2s] 门铃响两下。女声压低声音说[3s:6s]“这趟车，只在雨天来。”句末远处传来车轮摩擦声。' \
-  --include subtitles.srt --include subtitles.jsonl
-
-uv run "$SA" '店主 @音频1 笑着问：“还喝老样子？” 客人 @音频2 喘着气说：“这次，来两杯。”最后瓷杯碰响。' \
-  --voice speaker://zh_female_vv_uranus_bigtts --voice ./guest.wav
-
-uv run "$SA" '旁白 @音频1 轻声说：“你看，这块表还在走。”手指接触表壳时响一声短促的金属轻擦，远处钢琴渐弱。' \
-  --video "$VIDEO_URL" --voice ./narrator.mp3 --include video_url --include subtitles.srt
-
-uv run "$SA" '输出三轨。第一轨全部对白和呼吸，第二轨纯背景音乐，第三轨环境声和动作音效。' \
-  --separate ./mix.wav --sample-rate 48000
-
 uv run "$SA" --dub "$VIDEO_URL" --target-language ja --term '月港=月の港' --term 'Mira' \
-  --dialogue-enhancement medium --include video_url --include subtitles.srt --include subtitles_source.srt
-
-uv run "$SA" --dub "$VIDEO_URL" --target-language ja --custom-subtitle "$JA_SRT_URL" --include video_url
+  --dialogue-enhancement medium --include video_url \
+  --include subtitles.srt --include subtitles_source.srt
 ```
 
-## 编排规则
+## 调用与交付
 
-- **生成**。保留用户原台词，明确说话人、情绪变化、动作材质、远近、音乐进出和留白。单条提示词最多 10,000 字符。长稿用 `--prompt-file script.txt`。单次上限 360 秒，时长写进脚本，按实际文件验收。
-- **声音**。`--voice` 按传入顺序绑定 `@音频1` 到 `@音频6`。本地 WAV/MP3、HTTP(S)、`speaker://音色ID`、`file://file-v-…` 可混排。每段 2–30 秒、≤15 MB。只用获授权的声音。查本地音色用 `uv run "$SA" --list-speakers --filter scene=视频配音 --sort heat`，不要整份读取 `speakers.json`。
-- **画面**。图片单独搭配文本。视频可搭配音色，直接描述声音，不写 `@视频`。视频与外部字幕只接受公网 HTTP(S) 或已授权 `tos://bucket/key`。不自动上传本地视频或字幕。
-- **翻配**。中、英文源片可选 30 个目标语言代码。自动翻译可附术语和热词。已有审校稿则传目标语 UTF-8 SRT，跳过翻译，此时不要索取任何字幕或传术语。
-- **分轨**。输入 2–360 秒、≤90 MB。用可听见的特征和原句定位，写明每条轨要留下的内容。返回顺序可能变化，用 `files[].type` 与 `description` 对轨，多个 `speaker` 并不冲突。
+- **运行前**。生成需要 `ARK_API_KEY`，依次读取进程环境、当前目录 `.env`、`~/.volcengine.env`。不要输出密钥。加 `--dry-run` 可离线检查请求，预览仍会显示提示词。视频与外部 SRT 使用公网 HTTP(S) 或已授权的 `tos://bucket/key`，脚本不自动上传本地视频或字幕。
+- **创作**。保留原台词，把表演、音乐、动作与留白写入提示词。单次最多 10,000 字符、360 秒，时长以实际文件为准。图片只搭配文本。`--voice` 按顺序绑定 `@音频1` 至 `@音频6`，可混用本地 WAV/MP3、HTTP(S)、`speaker://音色ID` 和 `file://file-v-…`。每段 2–30 秒、≤15 MB，只用获授权的声音。查音色用上表的本地命令，避免整份读取 `speakers.json`。
+- **分轨**。输入一段 2–360 秒、≤90 MB 的 WAV/MP3，最多输出 6 轨。用可听见的特征和原句定位。根据 `files[].type` 与 `description` 识别音轨，返回顺序可能变化。
+- **交付**。默认 WAV 44.1 kHz，视频工程按需加 `--sample-rate 48000`。默认输出到当前目录的 `seedaudio-output/`，用 `-o` 改路径。先查 JSON 的 `error`、`files` 和 `result.meta.json`，再核对时长、台词、同步、漏音和削波。只做文件检查时说明听感尚未验收。
 
-## 交付与复核
+## 批量与故障恢复
 
-默认 WAV 44.1 kHz，视频工程按需加 `--sample-rate 48000`。需要视频一定加 `--include video_url`。需要字幕逐种重复 `--include`。每次生成的 JSON 列出本地 `files` 和 `result.meta.json` 路径。先查 `error`，再核对文件数量、时长、台词、音画同步、漏音和削波。只检查了文件时明确说明听感尚未验收。
+先读 [ark-api.md](references/ark-api.md#批量与重试) 了解批量 JSON、计费和重试规则。
 
-批量用 `--batch @jobs.json --concurrency 3`，上限 5。同步长任务可能运行十几分钟。限流由脚本退避重试，保持原进程，不要并行补发。失败时查 `attempts`、`retries`、请求 ID 和已下载文件，只处理失败项。若有 `resume_downloads`，运行 `uv run "$SA" --resume-downloads "$JOB_DIR"`，其中 `JOB_DIR` 取该字段的值。
+| 场景 | CLI 示例 |
+|---|---|
+| 批量生成或同片多语翻配，每种语言单独一项 | `uv run "$SA" --batch @jobs.json --concurrency 3` |
+| 只补下载缺失文件，`JOB_DIR` 取结果里的 `resume_downloads` | `uv run "$SA" --resume-downloads "$JOB_DIR"` |
 
-## 按需阅读
-
-- [角色一致性](references/voice-cloning-and-consistency.md)涵盖母版、音色注册和跨集检查。[音色速查](references/speakers.md)提供试听。
-- [接口与运行手册](references/ark-api.md)列出输入规格、语言代码、输出选项、批量 JSON、计费、重试及官方依据。
+默认并发 3，上限 5。长任务可能运行十几分钟。限流时等原进程自动重试，避免重复提交。最终失败时查 `attempts`、`retries`、请求 ID 和已下载文件，只处理失败项。
