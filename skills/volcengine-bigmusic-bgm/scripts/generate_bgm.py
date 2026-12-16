@@ -18,6 +18,7 @@ Auth: Volc Signature V4 (HMAC-SHA256) using VOLC_ACCESSKEY / VOLC_SECRETKEY.
 
 Usage:
     uv run generate_bgm.py "轻柔的钢琴背景纯音乐，温暖治愈" --duration 60 --out bgm.wav
+    uv run generate_bgm.py "清澈的电子木琴，间奏加入轻鼓" --segments intro:10,inst:35,outro:15
     uv run generate_bgm.py "电子氛围" --duration 60 --format mp3 --out bgm.mp3
 
 Output (JSON on stdout):
@@ -33,7 +34,6 @@ Docs:
 from __future__ import annotations
 
 import argparse
-import base64
 import hashlib
 import hmac
 import json
@@ -72,6 +72,7 @@ ACTION_QUERY = "QuerySong"
 # Duration bounds documented by the API (v5.0): [30, 120] seconds.
 MIN_DURATION = 30
 MAX_DURATION = 120
+SEGMENT_NAMES = ("intro", "verse", "chorus", "inst", "bridge", "outro")
 
 # Async polling
 POLL_INTERVAL_SECONDS = 5
@@ -83,7 +84,7 @@ ERROR_CODE_HINTS: dict[int, str] = {
     100001: "InternalError — 服务端内部错误（参数类型/枚举非法，或误用已废弃接口）。",
     100010: (
         "InvalidRequestParams — 请求参数不合法"
-        "（检查 Duration ∈ [30,120]、Version、Genre/Mood 枚举值）。"
+        "（检查 Duration ∈ [30,120]、Version、Segments 段名与时长）。"
     ),
     100011: "ServerIpLimit — 海外 IP 限制使用。",
     100013: "AuthFailed — 鉴权失败（检查 VOLC_ACCESSKEY / VOLC_SECRETKEY）。",
@@ -355,23 +356,47 @@ def poll_task(ak: str, sk: str, task_id: str, timeout_seconds: int) -> TaskResul
 # ── High-level generation ───────────────────────────────────────────────────
 
 
+def parse_segments(spec: str) -> list[dict[str, Any]]:
+    """Keep order and repeated sections, e.g. verse:15,chorus:10,verse:15."""
+    segments = []
+    for item in spec.split(","):
+        name, _, seconds = item.strip().partition(":")
+        if name not in SEGMENT_NAMES or not re.fullmatch(r"[0-9]+", seconds):
+            raise ValueError(f"Expected name:seconds, e.g. intro:10,inst:35,outro:15. Names: {', '.join(SEGMENT_NAMES)}")
+        length = int(seconds)
+        if not 5 <= length <= MAX_DURATION:
+            raise ValueError(f"{name} needs 5–{MAX_DURATION} whole seconds")
+        segments.append({"Name": name, "Duration": length})
+    return segments
+
+
 def build_request_body(
     text: str,
-    duration: int,
+    duration: int | None = None,
     *,
+    segments: str | None = None,
     rewrite: bool = False,
     tos_bucket: str | None = None,
 ) -> dict[str, Any]:
-    """Build the request body for GenBGM / GenBGMForTime.
-
-    v5.0 no longer accepts Genre/Mood/Instrument/Theme; everything goes in Text.
-    """
+    """Use the segment total as the requested duration when sections are supplied."""
+    sections = parse_segments(segments) if segments is not None else None
+    if sections is not None:
+        total = sum(s["Duration"] for s in sections)
+        if duration is not None and duration != total:
+            raise ValueError(f"--duration {duration} conflicts with --segments total {total}s")
+        duration = total
+    if duration is None:
+        duration = 60
+    if type(duration) is not int or not MIN_DURATION <= duration <= MAX_DURATION:
+        raise ValueError(f"Total duration must be {MIN_DURATION}–{MAX_DURATION} whole seconds, got {duration}")
     body: dict[str, Any] = {
         "Text": text,
         "Duration": duration,
         "Version": MODEL_VERSION,
         "EnableInputRewrite": rewrite,
     }
+    if sections is not None:
+        body["Segments"] = sections
     if tos_bucket:
         body["TosBucket"] = tos_bucket
     return body
@@ -379,16 +404,17 @@ def build_request_body(
 
 def generate(
     text: str,
-    duration: int,
+    duration: int | None,
     out_path: Path,
     *,
+    segments: str | None = None,
     rewrite: bool,
     format: str,  # "wav" (default) or "mp3"
     timeout_seconds: int,
     dry_run: bool,
 ) -> dict[str, Any]:
-    ak, sk = load_credentials()
-    body = build_request_body(text, duration, rewrite=rewrite)
+    body = build_request_body(text, duration, segments=segments, rewrite=rewrite)
+    duration = body["Duration"]
     log_id = ""
 
     if dry_run:
@@ -402,6 +428,7 @@ def generate(
             "error": None,
         }
 
+    ak, sk = load_credentials()
     result, err, log_id = submit_action(ak, sk, SUBMIT_ACTION, body)
     if err:
         return {"audio_file": None, "duration": duration, "log_id": log_id,
@@ -496,12 +523,14 @@ def main() -> None:
         description="火山引擎 BigMusic (Seed-Music) — instrumental BGM generation",
     )
     parser.add_argument("text", help="Chinese style description, e.g. '关于星空的背景纯音乐，钢琴加吉他'")
-    parser.add_argument("--duration", "-d", type=int, default=60,
-                        help=f"Duration in seconds [{MIN_DURATION},{MAX_DURATION}] (default: 60)")
+    parser.add_argument("--duration", "-d", type=int,
+                        help="Total seconds [30,120] (default: segment total or 60)")
+    parser.add_argument("--segments", action="append", metavar="NAME:SECONDS,...",
+                        help="Ordered sections, e.g. intro:10,inst:35,outro:15. Names: " + ", ".join(SEGMENT_NAMES))
     parser.add_argument("--out", "-o", default="./bgm.wav",
                         help="Output audio file path (default: ./bgm.wav; suffix is rewritten to match the real format)")
     parser.add_argument("--rewrite", action="store_true",
-                        help="EnableInputRewrite — let the model rewrite/expand the prompt (helps dodge 50000001 similarity checks).")
+                        help="EnableInputRewrite — let the model rewrite/expand the prompt (adds detail to short prompts).")
     parser.add_argument("--format", choices=["wav", "mp3"], default="wav",
                         help="Output container. wav = original (lossless, 10MB/min). mp3 = ffmpeg-transcoded (smaller).")
     parser.add_argument("--timeout", type=int, default=DEFAULT_POLL_TIMEOUT_SECONDS,
@@ -513,22 +542,26 @@ def main() -> None:
 
     args = parser.parse_args()
 
-    if not (MIN_DURATION <= args.duration <= MAX_DURATION):
-        die(f"Duration {args.duration}s out of range; v5.0 supports [{MIN_DURATION},{MAX_DURATION}] seconds.")
-
     if not args.text.strip():
         die("Empty Text prompt; supply a Chinese style description.")
 
+    if args.segments and len(args.segments) != 1:
+        die("Pass --segments once with comma-separated sections")
+
     out_path = Path(args.out)
-    result = generate(
-        args.text,
-        args.duration,
-        out_path,
-        rewrite=args.rewrite,
-        format=args.format,
-        timeout_seconds=args.timeout,
-        dry_run=args.dry_run,
-    )
+    try:
+        result = generate(
+            args.text,
+            args.duration,
+            out_path,
+            segments=args.segments[0] if args.segments else None,
+            rewrite=args.rewrite,
+            format=args.format,
+            timeout_seconds=args.timeout,
+            dry_run=args.dry_run,
+        )
+    except ValueError as exc:
+        die(str(exc))
 
     if args.meta and result.get("audio_file"):
         meta_path = Path(result["audio_file"]).with_suffix(Path(result["audio_file"]).suffix + ".meta.json")
