@@ -147,6 +147,7 @@ def test_files(tmp_path):
 def waits(monkeypatch):
     sleeps = []
     monkeypatch.setattr(m.time, "sleep", sleeps.append)
+    monkeypatch.setattr(m.Pacer, "pause", lambda self, delay: sleeps.append(delay))
     return sleeps
 
 
@@ -265,6 +266,7 @@ def test_video_and_subtitles(tmp_path, waits):
 
 
 def test_partial_download(tmp_path, waits, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     calls = []
 
     def serve(req):
@@ -275,11 +277,11 @@ def test_partial_download(tmp_path, waits, monkeypatch):
             )
         return httpx.Response(200, content=b"" if req.url.query else b"ok")
 
-    r = run(tmp_path, serve, prompt="split", separate=URL)
+    r = run(Path("seedaudio-output"), serve, prompt="split", separate=URL)
     assert calls == ["POST"] + ["GET"] * 5
     assert "audio-02.wav" in r["error"] and len(r["files"]) == 1
     assert not list(tmp_path.rglob("*.part"))
-    checkpoint = Path(r["resume_downloads"]) / ".pending.json"
+    checkpoint = Path(r["resume_downloads"]).resolve() / ".pending.json"
     assert checkpoint.stat().st_mode & 0o777 == 0o600
     assert "key=123" not in Path(r["metadata"]).read_text()
 
@@ -292,10 +294,33 @@ def test_partial_download(tmp_path, waits, monkeypatch):
     monkeypatch.setattr(m.httpx, "Client", lambda: client)
     monkeypatch.setattr(m, "load_key", lambda: pytest.fail("no generation key required"))
     monkeypatch.setattr(sys, "argv", ["cli", "--resume-downloads", str(checkpoint.parent)])
+    monkeypatch.chdir(tmp_path.parent)
     done = m.main()
     assert not checkpoint.exists() and not done["error"]
     assert [Path(item["path"]).read_bytes() for item in done["files"]] == [b"ok", b"second"]
     assert json.loads(Path(done["metadata"]).read_text()) == done
+
+
+@pytest.mark.parametrize("code", ["pt-BR", "es-MX"])
+def test_language_filter_accepts_region_case(code):
+    matches = m.list_speakers(["lang=" + code], None)
+    assert matches["total"] and matches == m.list_speakers(["lang=" + code.lower()], None)
+
+
+def test_cancel_during_backoff_prevents_resubmission(tmp_path):
+    pacer = m.Pacer()
+    calls = []
+
+    def serve(req):
+        calls.append(req.method)
+        pacer.stopped.set()
+        return httpx.Response(429, json={"error": {"code": "ServerOverloaded"}})
+
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+        result = m.execute(client, {"prompt": "test"}, tmp_path, "fake", pacer)
+    assert calls == ["POST"] and "cancelled" in result["error"]
+    with pytest.raises(InterruptedError):
+        pacer.wait()
 
 
 def test_dry_batch(tmp_path, monkeypatch):

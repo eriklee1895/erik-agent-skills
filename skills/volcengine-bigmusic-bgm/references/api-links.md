@@ -20,7 +20,7 @@
 - **Endpoint（轮询）**：`https://open.volcengineapi.com/?Action=QuerySong&Version=2024-08-12`
 - **service** = `imagination`，**region** = `cn-beijing`
 - 音乐模型 `Version` = `v5.0`（`v1.0~v4.0` 返 `InvalidRequestParams`；旧 `GenSong/GenLyrics` 已废弃）
-- 提交 `Duration` ∈ **[30, 120]** 秒；推荐 ≥ 60 避免版权校验
+- 目标时长 30–120 秒。可用 [Segments 分段编排](segments.md) 传入有序的 `Name` 与 `Duration`。以分段总和为先，其次是中文文案中的时长，最后是外层 `Duration`。
 - v5.0 不再支持 `Genre/Mood/Instrument/Theme` 结构化枚举，**风格完全由中文 Text 驱动**
 - 鉴权：Volc Signature V4（HMAC-SHA256），AK=`VOLC_ACCESSKEY`，SK=`VOLC_SECRETKEY`
 - 提交返回 `Result.TaskID`；**轮询是异步的**，同步文档说"PredictedWaitTime 0 秒"是错的，实测要等 15-25s
@@ -35,7 +35,7 @@
 **入口不互通**：调错 Action 会被服务端以 `200028 APINoSource`（"没有可用
 资源包"）拒掉，**与是否开通服务无关**。
 
-Erik 账号是「按时长计费」开通，本 skill **写死 `GenBGMForTime`**，不再暴露
+本技能只提交 `GenBGMForTime`，需要开通按时长计费。不提供
 `GenBGM`（套餐包）入口。`scripts/generate_bgm.py` 顶部常量 `SUBMIT_ACTION`
 是唯一的提交入口。
 
@@ -45,7 +45,7 @@ Erik 账号是「按时长计费」开通，本 skill **写死 `GenBGMForTime`**
 | --- | --- | --- |
 | `0` | Success | 正常 |
 | `100001` | InternalError | 服务端内部错误（参数类型/枚举非法，或误用废弃接口） |
-| `100010` | InvalidRequestParams | Duration 越界 / Version 非法 / 枚举值非法 |
+| `100010` | InvalidRequestParams | 检查段名、单段时长、总长和版本 |
 | `100011` | ServerIpLimit | 海外 IP 限制 |
 | `100013` | AuthFailed | AK/SK 错或过期 |
 | `200020` | InvalidSign | 签名无效（区分主账号/子账号） |

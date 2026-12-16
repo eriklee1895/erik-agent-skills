@@ -27,10 +27,10 @@
 | [avatar-creator](./avatar-creator/SKILL.md) | 制作静态头像、不同角色家族、同角色套图及固定 Seedance GIF/MP4 动画。图片使用可用图像工具；动图需 Ark 凭据、uv 和 ffmpeg，不依赖其他 skill。不负责交互式 3D 程序。 |
 | [live-avatar-3d](./live-avatar-3d/SKILL.md) | 将角色图制作成无需构建步骤的交互式 3D 网页头像，支持环视、动作和可选的本地麦克风嘴型。 |
 | [seedance-video-gen](./seedance-video-gen/SKILL.md) | 使用 Seedance 2.5 标准版（默认，支持 4K 输出）或明确指定的 flash，根据文本、图片或多模态参考生成、编辑和延长视频。 |
-| [volcengine-bigmusic-bgm](./volcengine-bigmusic-bgm/SKILL.md) | 为视频和文章媒体工作流生成无人声背景音乐。 |
+| [volcengine-bigmusic-bgm](./volcengine-bigmusic-bgm/SKILL.md) | 用 BigMusic v5.0 生成 30–120 秒无人声配乐，可指定总时长，或按前奏、主段、尾奏等段落编排。 |
 | [volcengine-tts](./volcengine-tts/SKILL.md) | 使用火山引擎豆包语音合成大模型 3.0 生成多语种配音，支持情感标签、发音词典和字词级时间戳。 |
 | [volcengine-transcribe](./volcengine-transcribe/SKILL.md) | 用火山引擎语音识别将音视频转写为文本并生成 SRT/VTT 字幕；内置说话人分离与 ffmpeg 视频抽音轨。 |
-| [seed-audio-gen](./seed-audio-gen/SKILL.md) | 用 Seed Audio 1.5 单次生成最长 6 分钟的场景音，支持视频参考配音、最多 6 个音色参考、最多 6 轨分离，以及中英文视频翻配至 30 个目标语种。 |
+| [seed-audio-gen](./seed-audio-gen/SKILL.md) | 用 Seed Audio 1.5 生成最长 6 分钟的场景音、独立 BGM 或按分镜卡点的配乐，支持视频参考配音、最多 6 个音色参考、最多 6 轨分离，以及中英文视频翻配至 30 个目标语种。 |
 
 头像相关能力按产物选择：`avatar-creator` 制作单图、套图和循环 GIF/MP4 素材；
 `live-avatar-3d` 制作交互式 3D 角色。两者可以使用同一张角色参考图。

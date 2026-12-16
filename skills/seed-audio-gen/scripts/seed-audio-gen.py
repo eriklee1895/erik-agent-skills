@@ -260,12 +260,15 @@ class Pacer:
     def __init__(self):
         self.lock = threading.Lock()
         self.next_start = 0.0
+        self.stopped = threading.Event()
+
+    def pause(self, delay):
+        if self.stopped.wait(delay):
+            raise InterruptedError("Generation cancelled before submission")
 
     def wait(self):
         with self.lock:
-            delay = self.next_start - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
+            self.pause(max(0, self.next_start - time.monotonic()))
             self.next_start = time.monotonic() + 0.51
 
 
@@ -286,10 +289,10 @@ def generate(client, payload, key, result, pacer):
     headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
     throttles = faults = 0
     while True:
-        pacer.wait()
-        result["attempts"] = 1 + throttles + faults
         response = None
         busy = False
+        pacer.wait()
+        result["attempts"] = 1 + throttles + faults
         try:
             response = client.post(ENDPOINT, headers=headers, content=payload)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
@@ -323,7 +326,7 @@ def generate(client, payload, key, result, pacer):
         faults += int(not busy)
         result.setdefault("retries", []).append({"reason": reason, "wait_s": round(delay, 2)})
         print(f"{reason}, retry in {delay:.1f}s", file=sys.stderr, flush=True)
-        time.sleep(delay)
+        pacer.pause(delay)
 
 
 def download(client, url, path):
@@ -517,7 +520,7 @@ def list_speakers(filters, sort):
             "Filter by lang, scene, gender or type with key=value",
         )
         if name == "lang":
-            speakers = [s for s in speakers if value in s["languages"]]
+            speakers = [s for s in speakers if value.casefold() in map(str.casefold, s["languages"])]
         else:
             speakers = [s for s in speakers if s.get(name) == value]
     if sort:
@@ -608,6 +611,7 @@ def main():
             not (listing or filters or sort or options or dry) and batch is None and prompt_file is None,
             "Use --resume-downloads by itself",
         )
+        resume = resume.resolve()
         state = json.loads((resume / ".pending.json").read_text(encoding="utf-8"))
         require(
             isinstance(state, dict)
@@ -615,6 +619,11 @@ def main():
             and isinstance(state.get("pending"), dict),
             "Invalid checkpoint",
         )
+        # Older checkpoints can contain paths relative to a different working directory.
+        for item in state["result"].get("files", []):
+            path = resume / Path(item["path"]).name
+            require(path.is_file() and path.stat().st_size, f"Missing completed download: {path}")
+            item["path"] = str(path)
         with httpx.Client() as client:
             download_pending(client, resume, state["result"], state["pending"], time.monotonic())
         return state["result"]
@@ -637,10 +646,16 @@ def main():
             options["prompt"] = Path(prompt_file).read_text(encoding="utf-8")
         jobs = [options]
     key = None if dry else load_key()
+    output = output.resolve()
     pacer = Pacer()
     with httpx.Client(timeout=httpx.Timeout(1800, connect=30)) as client:
         with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            results = list(pool.map(lambda job: execute(client, job, output, key, pacer), jobs))
+            try:
+                results = list(pool.map(lambda job: execute(client, job, output, key, pacer), jobs))
+            except KeyboardInterrupt:
+                # Stop waiting workers before executor shutdown waits for in-flight jobs.
+                pacer.stopped.set()
+                raise
     if batch is None:
         return results[0]
     failures = sum(bool(r["error"]) for r in results)
