@@ -1,464 +1,661 @@
 #!/usr/bin/env -S uv run
 # /// script
 # requires-python = ">=3.12"
-# dependencies = [
-#   "httpx>=0.27",
-#   "mutagen>=1.47",
-#   "python-dotenv>=1.0",
-# ]
+# dependencies = ["httpx>=0.27", "mutagen>=1.47", "python-dotenv>=1", "pillow>=11", "pillow-heif>=1"]
 # ///
-"""seed-audio-gen — Volcengine Doubao Audio Generation 1.0 (seed-audio-1.0).
+"""Generate, separate or dub with Doubao Seed Audio 1.5 on Ark."""
 
-Single sentence:
-    uv run seed-audio-gen.py "一位女声朗读：你好世界"
-
-Batch:
-    uv run seed-audio-gen.py --batch '[{"prompt":"..."},{"prompt":"..."}]'
-
-List speakers:
-    uv run seed-audio-gen.py --list-speakers
-
-API: POST https://openspeech.bytedance.com/api/v3/tts/create (non-streaming)
-Auth: X-Api-Key only (no X-Api-Resource-Id, unlike seed-tts-2.0)
-"""
-from __future__ import annotations
-import argparse, base64, json, os, sys, time, uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+import argparse
+import base64
+import json
+import os
+import random
+import re
+import sys
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
-from dotenv import load_dotenv
-from mutagen import File as _mutagen_File
+from dotenv import dotenv_values
+from mutagen.mp3 import MP3
+from mutagen.wave import WAVE
+from PIL import Image
 
-API_BASE = "https://openspeech.bytedance.com"
-ENDPOINT = f"{API_BASE}/api/v3/tts/create"
-DEFAULT_MODEL = "seed-audio-1.0"
-DEFAULT_FORMAT = "mp3"
-DEFAULT_SAMPLE_RATE = 48000
-DEFAULT_CONCURRENCY = 3
-MAX_PROMPT_CHARS = 3000
-MAX_AUDIO_REFS = 3  # API accepts 1-3 reference audios per call (official API doc limit)
-MAX_RETRIES = 3  # exponential backoff for transient failures: 1s, 2s, 4s
-RETRY_BACKOFF_BASE = 1.0  # seconds, delay = base * 2^attempt
-RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}  # rate-limited / gateway / service
-RETRYABLE_VOLCANO_CODES = {"55000000"}  # service internal errors (shared with seed-tts-2.0)
-# Reference media limits (official API doc 2550782). Enforced locally, before any
-# base64 encode / upload, so an oversized reference fails fast with an actionable
-# error instead of a remote API rejection after uploading.
-MAX_REF_AUDIO_SECONDS = 30
-MAX_REF_AUDIO_BYTES = 10 * 1024 * 1024   # 10MB per reference audio
-MAX_REF_IMAGE_BYTES = 10 * 1024 * 1024   # 10MB per reference image
-COST_PER_MINUTE_YUAN = 1.0  # 后付费 1 元/分钟
-
-SCRIPT_DIR = Path(__file__).resolve().parent
-SKILL_DIR = SCRIPT_DIR.parent
-SPEAKERS_JSON = SKILL_DIR / "references" / "speakers.json"
+ENDPOINT = "https://ark.cn-beijing.volces.com/api/v3/contents/generations"
+MODEL = "doubao-seed-audio-1-5-261128"
+SPEAKERS_JSON = Path(__file__).resolve().parents[1] / "references/speakers.json"
+LANGUAGES = "zh en ja ko de fr pt-BR th id vi ms fil it ru nl pl tr sv es-ES es-MX ar pt-PT fi da no cs hu el ro hi".split()
+FORMATS = {"wav": "wav", "mp3": "mp3", "pcm": "pcm", "ogg_opus": "ogg"}
+SUBS = {"subtitles.srt", "subtitles.jsonl"}
+SOURCE_SUBS = {"subtitles_source.srt", "subtitles_source.jsonl"}
+# Ark list prices in CNY per output minute, checked 2026-12-16.
+PRICES = {"generate": 1, "video": 6, "separate": 0.35, "dub": 4}
+MB = 1024 * 1024
 
 
-class PromptTooLongError(Exception):
-    """text_prompt 超过 3000 字符"""
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
 
 
-def validate_prompt_length(prompt: str) -> None:
-    if len(prompt) > MAX_PROMPT_CHARS:
-        raise PromptTooLongError(
-            f"ERROR 45001116: text_prompt length {len(prompt)} exceeds maximum of {MAX_PROMPT_CHARS} chars.\n"
-            f"Hint: split your prompt into multiple calls, or shorten the scene description.\n"
-            f"Each call generates up to 120s of audio. 人声播报字数建议中文控制在 400 字以内."
+def load_key():
+    key = os.getenv("ARK_API_KEY")
+    for path in (Path(".env"), Path.home() / ".volcengine.env"):
+        if not key and path.is_file():
+            key = dotenv_values(path).get("ARK_API_KEY")
+    require(key and key.strip(), "Set ARK_API_KEY or use --dry-run")
+    return key.strip()
+
+
+def remote(value, *, tos=False):
+    require(isinstance(value, str) and value.strip(), "Expected a non-empty media address")
+    url = urlsplit(value)
+    schemes = ("http", "https", "tos") if tos else ("http", "https")
+    require(
+        url.scheme in schemes
+        and url.hostname
+        and url.username is None
+        and not any(c.isspace() for c in value)
+        and (url.scheme != "tos" or url.path.strip("/")),
+        "Use a public HTTP(S) URL" + (" or authorized tos://bucket/key" if tos else ""),
+    )
+    return value
+
+
+def media_url(value, role):
+    require(isinstance(value, str) and value.strip(), f"Empty {role}")
+    if value.startswith(("speaker://", "file://")):
+        require(
+            role == "reference_audio"
+            and re.fullmatch(r"(speaker://[\w.-]+|file://file-v-[\w.-]+)", value),
+            "Only voice references accept speaker://ID or file://file-v-...",
         )
+        return value
+    if "://" in value:
+        return remote(value)
+    path = Path(value).expanduser()
+    image = role == "reference_image"
+    separate = role == "separate_audio"
+    limit = 10 if image else 90 if separate else 15
+    require(
+        path.is_file() and 0 < path.stat().st_size <= limit * MB,
+        f"{role} needs a nonempty file up to {limit} MB",
+    )
+    if image:
+        from pillow_heif import register_heif_opener
+
+        register_heif_opener()
+        with Image.open(path) as im:
+            w, h = im.size
+            fmt = im.format.lower()
+            if fmt == "heif" and path.suffix.lower() == ".heic":
+                fmt = "heic"
+            require(fmt in "jpeg png webp bmp tiff gif heic heif".split(), "Unsupported image format")
+            require(
+                300 <= min(w, h) and max(w, h) <= 6000 and 0.4 <= w / h <= 2.5,
+                f"Image {w}x{h} outside 300–6000 px or aspect ratio 0.4–2.5",
+            )
+            mime = f"image/{fmt}"
+    else:
+        fmt = path.suffix.lower().lstrip(".")
+        require(fmt in ("wav", "mp3"), "Input audio must be WAV or MP3")
+        clip = (WAVE if fmt == "wav" else MP3)(path)
+        seconds = clip.info.length
+        maximum = 360 if separate else 30
+        require(2 <= seconds <= maximum, f"{role} duration {seconds:.3f}s outside 2–{maximum}s")
+        mime = f"audio/{fmt}"
+    return f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
 
 
-def load_api_key() -> str:
-    key = os.environ.get("VOLC_SPEECH_API_KEY", "").strip()
-    if key:
-        return key
-    cwd_env = Path.cwd() / ".env"
-    if cwd_env.exists():
-        load_dotenv(cwd_env)
-        key = os.environ.get("VOLC_SPEECH_API_KEY", "").strip()
-        if key:
-            return key
-    user_env = Path.home() / ".volcengine.env"
-    if user_env.exists():
-        load_dotenv(user_env)
-        key = os.environ.get("VOLC_SPEECH_API_KEY", "").strip()
-        if key:
-            return key
-    die("VOLC_SPEECH_API_KEY not found. Set via env, .env, or ~/.volcengine.env")
+def glossary(terms):
+    require(1 <= len(terms) <= 20, "Use up to 20 terms")
+    pairs = []
+    for item in terms:
+        source, sep, target = item.partition("=")
+        pair = {"source": source.strip()}
+        if sep:
+            pair["target"] = target.strip()
+        for word in pair.values():
+            require(
+                word and len(word) <= 50 and len(word.split()) <= 5,
+                "Term needs 1–50 characters and at most 5 words",
+            )
+        pairs.append(pair)
+    return pairs
 
 
-def die(msg: str, code: int = 1) -> None:
-    print(json.dumps({"error": msg}), file=sys.stderr)
-    sys.exit(code)
+def build_body(
+    *,
+    prompt=None,
+    voice=None,
+    image=None,
+    video=None,
+    separate=None,
+    dub=None,
+    target_language=None,
+    term=None,
+    custom_subtitle=None,
+    dialogue_enhancement=None,
+    include=None,
+    format="wav",
+    sample_rate=None,
+    speech_rate=None,
+    loudness_rate=None,
+    pitch_rate=None,
+    watermark=False,
+):
+    for key, items in (("voice", voice), ("term", term), ("include", include)):
+        require(
+            items is None or (isinstance(items, list) and all(isinstance(v, str) and v for v in items)),
+            f"{key} must be a list of strings",
+        )
+    voice = voice or []
+    include = list(dict.fromkeys(include or []))
+    require(len(voice) <= 6, "Up to 6 voices including speaker and file IDs")
+    require(
+        sum([bool(voice or video is not None), image is not None, separate is not None, dub is not None])
+        <= 1,
+        "Choose one of image, voices/video, separate or dub",
+    )
+    require(format in FORMATS and isinstance(watermark, bool), "Invalid format or watermark")
+    content = []
+    body = {"model": MODEL, "content": content, "output_format": format, "watermark": watermark}
+    task = "generate"
+    allowed = set(SUBS)
+
+    def add(kind, role, url):
+        key = kind + "_url"
+        content.append({"type": key, "role": role, key: {"url": url}})
+
+    if dub is not None:
+        task = "dub"
+        require(prompt is None, "Dubbing takes only video, no prompt")
+        require(target_language in LANGUAGES, "Choose a supported --target-language (e.g. ja, es-MX)")
+        add("video", "dubbing_video", remote(dub, tos=True))
+        cfg = {"target_language": target_language}
+        allowed.update(SOURCE_SUBS | {"video_url"})
+        if custom_subtitle is not None:
+            require(term is None, "Custom SRT and glossary terms are mutually exclusive")
+            cfg["custom_subtitle"] = {"format": "srt", "url": remote(custom_subtitle, tos=True)}
+            allowed = {"video_url"}
+        if term is not None:
+            cfg["glossaries"] = glossary(term)
+        if dialogue_enhancement is not None:
+            require(
+                dialogue_enhancement in ("off", "low", "medium", "high"), "Invalid dialogue enhancement"
+            )
+            cfg["dialogue_enhancement"] = dialogue_enhancement
+        body["dubbing_config"] = cfg
+    else:
+        require(
+            all(v is None for v in (target_language, term, custom_subtitle, dialogue_enhancement)),
+            "Translation options require --dub",
+        )
+        require(isinstance(prompt, str) and prompt.strip(), "A prompt is required")
+        require(
+            len(prompt) <= 10000,
+            f"Prompt has {len(prompt)} characters, split at 10000 to avoid truncation",
+        )
+        require("@视频" not in prompt, "Video is read automatically, omit @视频")
+        for n in re.findall(r"@音频([0-9]+)", prompt):
+            require(1 <= int(n) <= len(voice), f"Missing voice reference for @音频{n}")
+        content.append({"type": "text", "text": prompt})
+        if separate is not None:
+            task = "separate"
+            allowed.clear()
+            add("audio", "separate_audio", media_url(separate, "separate_audio"))
+        if video is not None:
+            task = "video"
+            allowed.add("video_url")
+            add("video", "reference_video", remote(video, tos=True))
+        if image is not None:
+            add("image", "reference_image", media_url(image, "reference_image"))
+        for ref in voice:
+            add("audio", "reference_audio", media_url(ref, "reference_audio"))
+
+    require(
+        set(include) <= allowed, f"Unsupported include for this task: {sorted(set(include) - allowed)}"
+    )
+    if include:
+        body["include"] = include
+    config = {}
+    if sample_rate is not None:
+        rates = (48000,) if format == "ogg_opus" else (8000, 16000, 24000, 32000, 44100, 48000)
+        require(type(sample_rate) is int and sample_rate in rates, f"{format} sample rates: {rates}")
+        config["sample_rate"] = sample_rate
+    for name, value, low, high in (
+        ("speech_rate", speech_rate, -50, 100),
+        ("loudness_rate", loudness_rate, -50, 100),
+        ("pitch_rate", pitch_rate, -12, 12),
+    ):
+        if value is not None:
+            require(task in ("generate", "video"), f"{task} does not support {name}")
+            require(
+                type(value) is int and low <= value <= high,
+                f"{name} must be an integer in [{low}, {high}]",
+            )
+            config[name] = value
+    if config:
+        body["audio_config"] = config
+    return task, body
 
 
-def _check_local_ref_audio(path: Path) -> None:
-    """Pre-flight a local reference audio file before base64/encode/upload:
-    size <= 10MB and (when mutagen can read the header) duration <= 30s.
-    Raises SystemExit via die() with measured values so the agent can fix it."""
-    size = path.stat().st_size
-    if size > MAX_REF_AUDIO_BYTES:
-        die(f"--ref-audio too large: {path.name} is {size/1024/1024:.1f}MB, "
-            f"limit {MAX_REF_AUDIO_BYTES/1024/1024:.0f}MB. Trim the clip or host it remotely "
-            f"and use --ref-audio-url.")
-    audio = _mutagen_File(path)
-    if audio is not None and getattr(getattr(audio, "info", None), "length", None) is not None:
-        dur = float(audio.info.length)
-        if dur > MAX_REF_AUDIO_SECONDS:
-            die(f"--ref-audio too long: {path.name} is {dur:.1f}s, limit {MAX_REF_AUDIO_SECONDS}s. "
-                f"Trim to a <= {MAX_REF_AUDIO_SECONDS}s clip (a clean sample of the voice is enough), "
-                f"or host remotely and use --ref-audio-url.")
+RETRY_HTTP = {408, 429, 500, 502, 503, 504}
+HARD_LIMITS = {
+    "AccountQuotaExceeded",
+    "QuotaExceeded",
+    "SetLimitExceeded",
+    "ModelAccountTpdRateLimitExceeded",
+}
 
 
-def _check_local_ref_image(path: Path) -> None:
-    """Pre-flight a local reference image: size <= 10MB."""
-    size = path.stat().st_size
-    if size > MAX_REF_IMAGE_BYTES:
-        die(f"--ref-image too large: {path.name} is {size/1024/1024:.1f}MB, "
-            f"limit {MAX_REF_IMAGE_BYTES/1024/1024:.0f}MB. Shrink/compress the image "
-            f"(jpeg/png/webp) or host it and use --ref-image-url.")
+class Pacer:
+    """Space POST starts, including retries, within a process (120 RPM)."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.next_start = 0.0
+
+    def wait(self):
+        with self.lock:
+            delay = self.next_start - time.monotonic()
+            if delay > 0:
+                time.sleep(delay)
+            self.next_start = time.monotonic() + 0.51
 
 
-def now_iso() -> str:
-    return datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%dT%H:%M:%S%z")
-
-
-def estimate_cost(original_duration_s: float) -> float:
-    return round(original_duration_s / 60.0 * COST_PER_MINUTE_YUAN, 2)
-
-
-def build_body(prompt: str, *, references: list[dict] | None, audio_config: dict | None,
-               watermark: dict | None, model: str = DEFAULT_MODEL) -> dict:
-    body: dict[str, Any] = {"model": model, "text_prompt": prompt}
-    if references:
-        body["references"] = references
-    if audio_config:
-        body["audio_config"] = audio_config
-    if watermark:
-        w: dict[str, Any] = {}
-        if watermark.get("aigc"):
-            w["aigc_watermark"] = True
-        if "meta" in watermark:
-            w["aigc_metadata"] = {"enable": bool(watermark["meta"])}
-        body["watermark"] = w
-    return body
-
-
-def is_retryable(status_code: Optional[int], volcano_code: Any) -> bool:
-    """A failure is worth retrying only if it is transient: rate-limiting,
-    gateway/service errors, or a Volcano service-internal code. Client errors
-    (4xx other than 429 — bad auth, bad prompt, unsupported params) are
-    deterministic and fail fast with no retry."""
-    if status_code in RETRYABLE_HTTP_STATUS:
-        return True
-    if volcano_code is not None and str(volcano_code) in RETRYABLE_VOLCANO_CODES:
-        return True
-    return False
-
-
-def _post_once(client: httpx.Client, headers: dict, body: dict) -> dict:
-    """One create-API POST. Returns a status dict without raising:
-    {"ok": True, "data": <json>} or {"ok": False, "status", "code", "message",
-    "log_id"} / {"ok": False, "exc": <Exception>, ...}."""
+def backoff(index, response=None, *, busy=False):
+    hint = response.headers.get("retry-after", "") if response is not None else ""
     try:
-        r = client.post(ENDPOINT, headers=headers, json=body)
-        log_id = r.headers.get("X-Tt-Logid", "")
+        minimum = float(hint)
+    except ValueError:
         try:
-            data = r.json()
-        except Exception:
-            data = {}
-        if r.status_code == 200 and "audio" in data:
-            return {"ok": True, "data": data, "log_id": log_id}
-        return {"ok": False, "status": r.status_code, "log_id": log_id,
-                "code": data.get("code"), "message": data.get("message") or r.text[:200]}
-    except Exception as e:
-        # network-level transient errors (connect/timeout/reset) are retryable
-        return {"ok": False, "status": None, "code": None, "message": f"{type(e).__name__}: {e}",
-                "exc": e, "retryable": True}
+            minimum = parsedate_to_datetime(hint).timestamp() - time.time()
+        except (TypeError, ValueError, OverflowError):
+            minimum = 0
+    ceiling = min(60, 4 * 2**index) if busy else min(16, 2 ** (index + 1))
+    return max(minimum, random.uniform(ceiling / 2, ceiling))
 
 
-def synthesize(prompt: str, *, api_key: str,
-               references: list[dict] | None = None,
-               audio_config: dict | None = None,
-               watermark: dict | None = None,
-               model: str = DEFAULT_MODEL,
-               output_dir: Path = Path("./seedaudio-output")) -> dict[str, Any]:
-    """Call seed-audio API with exponential backoff on transient failures.
-    Returns dict with audio_file, durations, url, meta fields, error."""
-    validate_prompt_length(prompt)
-    body = build_body(prompt, references=references, audio_config=audio_config, watermark=watermark, model=model)
-    t0 = time.perf_counter()
-    last = {"code": None, "message": "no response", "log_id": "", "retryable": True}
-    attempts = 0
-    try:
-        with httpx.Client(timeout=httpx.Timeout(300.0, connect=10.0)) as c:
-            for attempt in range(MAX_RETRIES + 1):
-                attempts = attempt + 1
-                # fresh request id per try; keep a stable body
-                headers = {"X-Api-Key": api_key, "X-Api-Request-Id": str(uuid.uuid4()),
-                           "Content-Type": "application/json"}
-                out = _post_once(c, headers, body)
-                elapsed = time.perf_counter() - t0
-                if out.get("ok"):
-                    data = out["data"]
-                    log_id = out.get("log_id", "")
-                    audio_bytes = base64.b64decode(data["audio"])
-                    output_dir.mkdir(parents=True, exist_ok=True)
-                    ts = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
-                    ext = audio_config.get("format", "mp3") if audio_config else "mp3"
-                    fname = output_dir / f"seedaudio_{ts}_{uuid.uuid4().hex[:6]}.{ext}"
-                    fname.write_bytes(audio_bytes)
-                    dur = float(data.get("duration") or 0)
-                    orig_dur = float(data.get("original_duration") or dur)
-                    fetched = now_iso()
-                    result = {
-                        "audio_file": str(fname),
-                        "duration": round(dur, 2),
-                        "original_duration": round(orig_dur, 2),
-                        "url": data.get("url", ""),
-                        "fetched_at": fetched,
-                        "url_expires_at": _expires_at(fetched, hours=2),
-                        "subtitle": data.get("subtitle"),
-                        "log_id": log_id,
-                        "model": model,
-                        "text_prompt": prompt,
-                        "estimated_cost_yuan": estimate_cost(orig_dur),
-                        "elapsed_s": round(elapsed, 2),
-                        "attempts": attempts,
-                        "error": None,
-                    }
-                    meta_path = fname.with_suffix(".meta.json")
-                    meta_path.write_text(json.dumps(result, ensure_ascii=False, indent=2))
-                    return result
-                # failure: decide retry
-                last = out
-                last.setdefault("retryable", False)
-                if not is_retryable(out.get("status"), out.get("code")) and not out.get("retryable"):
-                    break  # deterministic client error — fail fast, no retry
-                if attempt < MAX_RETRIES:
-                    time.sleep(RETRY_BACKOFF_BASE * (2 ** attempt))
-            # exhausted retries (or deterministic failure)
-            elapsed = time.perf_counter() - t0
-            code = last.get("code")
-            msg = last.get("message") or last.get("exc") or "request failed"
-            return {"audio_file": None,
-                    "error": f"{f'{code}: ' if code is not None else ''}{msg}",
-                    "log_id": last.get("log_id", ""),
-                    "elapsed_s": round(elapsed, 2),
-                    "attempts": attempts,
-                    "text_prompt": prompt}
-    except Exception as e:
-        return {"audio_file": None, "error": f"{type(e).__name__}: {e}",
-                "log_id": last.get("log_id", ""),
-                "elapsed_s": round(time.perf_counter() - t0, 2),
-                "attempts": attempts, "text_prompt": prompt}
-
-
-def _expires_at(fetched_iso: str, *, hours: int = 2) -> str:
-    """CDN URL 2h 有效，计算过期时间"""
-    try:
-        dt = datetime.fromisoformat(fetched_iso)
-        return (dt + _timedelta(hours=hours)).isoformat()
-    except Exception:
-        return ""
-
-
-def _timedelta(*, hours: int = 0):
-    from datetime import timedelta
-    return timedelta(hours=hours)
-
-
-class _AppendRef(argparse.Action):
-    """Append a (kind, value) tuple to a shared dest, preserving CLI order
-    across --ref-audio (local path) and --ref-audio-url (remote URL). The
-    kind is decided by which flag was used — not by sniffing the value — so
-    mixed calls like `--ref-audio a.wav --ref-audio-url https://.../b.wav`
-    keep their @音频N order."""
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        items = getattr(namespace, self.dest, None)
-        if items is None:
-            items = []
-        kind = "url" if option_string and option_string.endswith("-url") else "path"
-        items.append((kind, values))
-        setattr(namespace, self.dest, items)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Volcengine seed-audio-1.0 audio generation")
-    parser.add_argument("prompt", nargs="?", help="text_prompt (natural language scene description, max 3000 chars)")
-    parser.add_argument("-o", "--output-dir", default="./seedaudio-output/", help="output directory")
-    parser.add_argument("--speaker", help="speaker ID (reuse seed-tts-2.0 voices or cloned voices)")
-    parser.add_argument("--ref-audio", action=_AppendRef, dest="ref_audios", metavar="PATH",
-                        help="local reference audio path (auto base64, each <=30s, <=10MB). "
-                             "Repeat up to 3 times for multi-character voice cloning; bind in "
-                             "prompt with @音频1..@音频3 in CLI order")
-    parser.add_argument("--ref-audio-url", action=_AppendRef, dest="ref_audios", metavar="URL",
-                        help="remote reference audio URL. Same repeat/@音频N ordering as --ref-audio; "
-                             "the two flags can be mixed and order is preserved")
-    parser.add_argument("--ref-image", help="local reference image path (auto base64, <=10MB)")
-    parser.add_argument("--ref-image-url", help="remote reference image URL")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="model version (default: seed-audio-1.0)")
-    parser.add_argument("--format", default=DEFAULT_FORMAT, choices=["wav","mp3","pcm","ogg_opus"])
-    parser.add_argument("--sample-rate", type=int, default=DEFAULT_SAMPLE_RATE)
-    parser.add_argument("--speech-rate", type=int, default=0)
-    parser.add_argument("--loudness-rate", type=int, default=0)
-    parser.add_argument("--pitch-rate", type=int, default=0)
-    parser.add_argument("--subtitle", action="store_true", help="enable subtitle (sentence+word timestamps)")
-    parser.add_argument("--watermark", action="store_true", help="AIGC explicit watermark")
-    parser.add_argument("--watermark-meta", action="store_true", help="implicit meta watermark")
-    parser.add_argument("--batch", help="batch JSON array")
-    parser.add_argument("--concurrency", type=int, default=DEFAULT_CONCURRENCY)
-    parser.add_argument("--list-speakers", action="store_true", help="list speakers from local table")
-    parser.add_argument("--filter", action="append", help="filter: scene=视频配音 / type=bigtts / lang=ja")
-    parser.add_argument("--sort", choices=["heat"], help="sort by field")
-    args = parser.parse_args()
-
-    if args.list_speakers:
-        _list_speakers(args)
-        return
-    if args.batch:
-        _run_batch(args)
-        return
-    if not args.prompt:
-        parser.error("prompt is required (or use --batch / --list-speakers)")
-
-    api_key = load_api_key()
-    references = _build_references(args)
-    audio_config = _build_audio_config(args)
-    watermark = {"aigc": args.watermark, "meta": args.watermark_meta} if (args.watermark or args.watermark_meta) else None
-    result = synthesize(args.prompt, api_key=api_key, references=references,
-                        audio_config=audio_config, watermark=watermark, model=args.model,
-                        output_dir=Path(args.output_dir))
-    print(json.dumps(result, ensure_ascii=False))
-
-
-def _build_references(args) -> list[dict] | None:
-    refs: list[dict] = []
-    ref_audios: list[tuple[str, str]] = getattr(args, "ref_audios", None) or []
-    if args.speaker and ref_audios:
-        die("--speaker and --ref-audio are mutually exclusive (pick one voice source)")
-    if len(ref_audios) > MAX_AUDIO_REFS:
-        die(f"too many reference audios: {len(ref_audios)} (max {MAX_AUDIO_REFS}). "
-            f"Bind them in the prompt with @音频1..@音频{MAX_AUDIO_REFS} in CLI order.")
-    if args.speaker:
-        refs.append({"speaker": args.speaker})
-    for kind, ref in ref_audios:
-        if kind == "url":
-            if not ref.startswith(("http://", "https://")):
-                die(f"--ref-audio-url expects an http(s) URL, got: {ref} "
-                    f"(for a local file use --ref-audio)")
-            refs.append({"audio_url": ref})
+def generate(client, payload, key, result, pacer):
+    headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+    throttles = faults = 0
+    while True:
+        pacer.wait()
+        result["attempts"] = 1 + throttles + faults
+        response = None
+        busy = False
+        try:
+            response = client.post(ENDPOINT, headers=headers, content=payload)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            reason = type(exc).__name__
+        except httpx.TransportError as exc:
+            # A successful synchronous job has no status lookup or idempotency key.
+            raise ValueError(
+                f"{type(exc).__name__}: submission outcome unknown, check Ark before resubmitting"
+            ) from None
         else:
-            if ref.startswith(("http://", "https://")):
-                die(f"--ref-audio expects a local file path, got a URL: {ref} "
-                    f"(use --ref-audio-url for remote audio)")
-            p = Path(ref)
-            if not p.exists():
-                die(f"--ref-audio file not found: {ref}")
-            _check_local_ref_audio(p)
-            refs.append({"audio_data": base64.b64encode(p.read_bytes()).decode()})
-    if args.ref_image:
-        p = Path(args.ref_image)
-        if not p.exists():
-            die(f"--ref-image file not found: {args.ref_image}")
-        if ref_audios or args.speaker:
-            # API 45001001: image reference cannot be mixed with audio or video references;
-            # doc: image_data/image_url 不能与 audio_data、audio_url 或 speaker 同时传入
-            die("image reference cannot be mixed with audio references or --speaker (API 45001001)")
-        _check_local_ref_image(p)
-        refs.append({"image_data": base64.b64encode(p.read_bytes()).decode()})
-    elif args.ref_image_url:
-        if ref_audios or args.speaker:
-            die("image reference cannot be mixed with audio references or --speaker (API 45001001)")
-        refs.append({"image_url": args.ref_image_url})
-    return refs if refs else None
+            status = result["http_status"] = response.status_code
+            result["log_id"] = response.headers.get("x-request-id") or response.headers.get("x-tt-logid")
+            try:
+                data = response.json()
+            except ValueError:
+                data = {}
+            error = data.get("error") or {}
+            if response.is_success and not error:
+                require(data, "Invalid Ark response, submission outcome unknown")
+                return data
+            code = str(error.get("code", ""))
+            reason = f"HTTP {status} {code}".strip()
+            busy = status == 429
+            if status not in RETRY_HTTP or code.split(".")[0] in HARD_LIMITS:
+                raise ValueError(f"{reason} {error.get('message', '')}")
+        index = throttles if busy else faults
+        delay = backoff(index, response, busy=busy)
+        if index >= (20 if busy else 3) or not 0 <= delay <= 900:
+            raise ValueError(f"{reason} retry limit reached")
+        throttles += int(busy)
+        faults += int(not busy)
+        result.setdefault("retries", []).append({"reason": reason, "wait_s": round(delay, 2)})
+        print(f"{reason}, retry in {delay:.1f}s", file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
-def _build_audio_config(args) -> dict:
-    cfg: dict[str, Any] = {"format": args.format, "sample_rate": args.sample_rate}
-    if args.speech_rate != 0: cfg["speech_rate"] = args.speech_rate
-    if args.loudness_rate != 0: cfg["loudness_rate"] = args.loudness_rate
-    if args.pitch_rate != 0: cfg["pitch_rate"] = args.pitch_rate
-    if args.subtitle: cfg["enable_subtitle"] = True
-    return cfg
+def download(client, url, path):
+    # Keep GET retries separate. No bearer token on CDN requests.
+    remote(url)
+    tmp = path.with_suffix(path.suffix + ".part")
+    for attempt in range(4):
+        response = None
+        try:
+            with client.stream("GET", url, follow_redirects=True, timeout=120) as response:
+                response.raise_for_status()
+                with tmp.open("wb") as output:
+                    for chunk in response.iter_bytes():
+                        output.write(chunk)
+                if not tmp.stat().st_size:
+                    raise httpx.ReadError("Empty download")
+            tmp.replace(path)
+            return
+        except httpx.HTTPStatusError as exc:
+            reason = f"Download HTTP {exc.response.status_code}"
+            if exc.response.status_code not in RETRY_HTTP:
+                raise ValueError(reason) from None
+        except httpx.RequestError as exc:
+            reason = type(exc).__name__
+        finally:
+            tmp.unlink(missing_ok=True)
+        delay = backoff(attempt, response)
+        if attempt == 3 or not 0 <= delay <= 900:
+            raise ValueError(f"{reason} retry limit reached")
+        time.sleep(delay)
 
 
-def query_speakers(speakers: list[dict], *, filters: dict | None = None, sort_by: str | None = None) -> list[dict]:
-    result = list(speakers)
-    if filters:
-        for k, v in filters.items():
-            if k == "lang":
-                result = [s for s in result if v in s.get("languages", [])]
-            else:
-                result = [s for s in result if s.get(k) == v]
-    if sort_by == "heat":
-        result = sorted(result, key=lambda s: -s.get("heat", 0))
+def download_pending(client, folder, result, pending, start):
+    # Before downloading, checkpoint the signed URLs inside the private job directory.
+    # Only the checkpoint contains URLs. Delete it after the last successful download.
+    checkpoint = folder / ".pending.json"
+    metadata = folder / "result.meta.json"
+    result["metadata"] = str(metadata)
+    result["resume_downloads"] = str(folder)
+    files = result.setdefault("files", [])
+    errors = list(result.get("output_errors", []))
+    for name, item in list(pending.items()):
+        require(
+            re.fullmatch(
+                r"audio-\d+\.(wav|mp3|ogg|pcm)|video\.(mov|mp4)|subtitles(_source)?\.(srt|jsonl)", name
+            ),
+            "Invalid checkpoint filename",
+        )
+        try:
+            download(client, item["url"], folder / name)
+            files.append({"path": str(folder / name), **item["info"]})
+            del pending[name]
+            if pending:
+                save_checkpoint(checkpoint, result, pending)
+        except (ValueError, OSError, httpx.HTTPError) as exc:
+            errors.append(f"{name}: {exc}")
+    if not pending:
+        result.pop("resume_downloads", None)
+    result["error"] = " | ".join(errors) or None
+    result["elapsed_s"] = round(result.get("elapsed_s", 0) + time.monotonic() - start, 2)
+    metadata.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if pending:
+        save_checkpoint(checkpoint, result, pending)
+    else:
+        checkpoint.unlink(missing_ok=True)
+
+
+def save_checkpoint(path, result, pending):
+    tmp = path.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as output:
+        json.dump({"result": result, "pending": pending}, output, ensure_ascii=False)
+    tmp.replace(path)
+
+
+def save_files(client, content, body, folder, result, start):
+    missing = set(body.get("include", []))
+    errors = []
+    pending = {}
+
+    def save(name, url, **info):
+        pending[name] = {"url": url, "info": info}
+
+    fmt = result.get("output_format") or body.get("output_format", "wav")
+    require(fmt in FORMATS, "Unexpected audio format")
+    audios = content.get("audios") or []
+    if not audios:
+        errors.append("Ark returned no audio")
+    for i, item in enumerate(audios, 1):
+        save(
+            f"audio-{i:02}.{FORMATS[fmt]}",
+            item.get("url"),
+            kind="audio",
+            type=item.get("type"),
+            description=item.get("description"),
+        )
+    for key in ("subtitles", "subtitles_source"):
+        for item in content.get(key) or []:
+            ext = item.get("format")
+            require(ext in ("srt", "jsonl"), "Unexpected subtitle format")
+            name = f"{key}.{ext}"
+            missing.discard(name)
+            save(name, item.get("url"), kind=key, format=ext)
+    if content.get("video_url"):
+        missing.discard("video_url")
+        source = next(v["video_url"]["url"] for v in body["content"] if v["type"] == "video_url")
+        suffix = Path(urlsplit(content["video_url"]).path).suffix.lower()
+        if suffix not in (".mov", ".mp4"):
+            suffix = ".mov" if urlsplit(source).path.lower().endswith(".mov") else ".mp4"
+        save("video" + suffix, content["video_url"], kind="video")
+    if missing:
+        errors.append(f"Ark omitted requested outputs: {sorted(missing)}")
+    if errors:
+        result["output_errors"] = errors
+    save_checkpoint(folder / ".pending.json", result, pending)
+    download_pending(client, folder, result, pending, start)
+
+
+def preview(body):
+    # Never echo inline media or signed query parameters.
+    def scrub(value):
+        if isinstance(value, dict):
+            return {k: scrub(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [scrub(v) for v in value]
+        if isinstance(value, str):
+            if value[:5].lower() == "data:":
+                return value[:value.index(",")] + ",..." if "," in value else "data:..."
+            if value[:8].lower().startswith(("https://", "http://", "tos://")):
+                return re.split(r"[?#]", value, maxsplit=1)[0]
+        return value
+
+    return scrub(body)
+
+
+def execute(client, options, output, key, pacer):
+    start = time.monotonic()
+    result = {"error": None}
+    try:
+        task, body = build_body(**options)
+        result.update(task=task, yuan_per_minute=PRICES[task])
+        payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+        require(len(payload) <= 128 * MB, "Request exceeds 128 MB, use remote URLs")
+        if key is None:
+            result["request"] = preview(body)
+            return result
+        folder = output / f"{task}-{uuid.uuid4().hex[:12]}"
+        folder.mkdir(parents=True, mode=0o700)
+        result["metadata"] = str(folder / "result.meta.json")
+        data = generate(client, payload, key, result, pacer)
+        result.update(
+            {
+                k: data[k]
+                for k in (
+                    "id",
+                    "model",
+                    "created",
+                    "usage",
+                    "output_format",
+                    "audio_config",
+                    "dubbing_config",
+                )
+                if k in data
+            }
+        )
+        duration = data.get("usage", {}).get("duration_ms")
+        if duration is not None:
+            result["estimated_cost_yuan"] = round(duration * PRICES[task] / 60000, 6)
+        save_files(client, data.get("content") or {}, body, folder, result, start)
+        return result
+    except Exception as exc:
+        result["error"] = re.sub(
+            r"(?i)(?:https?://|tos://|data:)[^\s]+", "<media>", f"{type(exc).__name__}: {exc}"
+        )
+    result["elapsed_s"] = round(time.monotonic() - start, 2)
+    if "metadata" in result:
+        try:
+            Path(result["metadata"]).write_text(
+                json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            result["error"] = f"{result['error'] or ''} Failed to save metadata: {exc}"
     return result
 
 
-def _list_speakers(args):
-    if not SPEAKERS_JSON.exists():
-        die(f"speakers.json not found: {SPEAKERS_JSON}")
-    speakers = json.loads(SPEAKERS_JSON.read_text())
-    filters = {}
-    if args.filter:
-        for f in args.filter:
-            k, _, v = f.partition("=")
-            filters[k] = v
-    result = query_speakers(speakers, filters=filters or None, sort_by=args.sort)
-    out = [{"name": s["name"], "voice_type": s["voice_type"], "type": s["type"],
-            "gender": s.get("gender",""), "scene": s.get("scene",""),
-            "description": s.get("description","")[:40], "heat": s.get("heat",0)} for s in result]
-    print(json.dumps({"total": len(out), "speakers": out}, ensure_ascii=False, indent=2))
-
-
-def build_batch_summary(results: list[dict]) -> dict:
-    total_dur = sum(r.get("original_duration") or 0 for r in results)
-    success = sum(1 for r in results if not r.get("error"))
-    fail = sum(1 for r in results if r.get("error"))
+def list_speakers(filters, sort):
+    speakers = json.loads(SPEAKERS_JSON.read_text(encoding="utf-8"))
+    for item in filters:
+        name, sep, value = item.partition("=")
+        require(
+            sep and name in ("lang", "scene", "gender", "type"),
+            "Filter by lang, scene, gender or type with key=value",
+        )
+        if name == "lang":
+            speakers = [s for s in speakers if value in s["languages"]]
+        else:
+            speakers = [s for s in speakers if s.get(name) == value]
+    if sort:
+        speakers.sort(key=lambda s: s["heat"], reverse=True)
     return {
-        "results": results,
-        "total_duration_seconds": round(total_dur, 2),
-        "estimated_cost_yuan": estimate_cost(total_dur),
-        "success_count": success,
-        "fail_count": fail,
+        "total": len(speakers),
+        "speakers": [
+            {
+                "voice": "speaker://" + s["voice_type"],
+                **{k: s.get(k) for k in ("name", "gender", "scene", "type", "heat", "trial_url")},
+            }
+            for s in speakers
+        ],
     }
 
 
-def _run_batch(args):
-    api_key = load_api_key()
-    try:
-        items = json.loads(args.batch)
-    except json.JSONDecodeError as e:
-        die(f"--batch invalid JSON: {e}")
-    if not isinstance(items, list):
-        die("--batch must be a JSON array")
+class SingleValue(argparse.Action):
+    """Reject duplicate inputs instead of silently processing only the last one."""
 
-    def task(i: int, item: dict) -> dict:
-        prompt = item.pop("prompt", None) or item.pop("text_prompt", None) or ""
-        if not prompt:
-            return {"error": f"item {i}: missing prompt"}
-        # item 里可 override speaker/format 等
-        refs = list(item.get("references") or [])
-        if not refs and item.get("speaker"):
-            refs = [{"speaker": item["speaker"]}]
-        cfg = {"format": item.get("format", args.format), "sample_rate": item.get("sample_rate", args.sample_rate)}
-        if item.get("speech_rate", 0) != 0: cfg["speech_rate"] = item["speech_rate"]
-        if item.get("subtitle", args.subtitle): cfg["enable_subtitle"] = True
-        result = synthesize(prompt, api_key=api_key, references=refs or None, audio_config=cfg,
-                            model=args.model, output_dir=Path(args.output_dir))
-        return result
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise argparse.ArgumentError(self, "Specify once. Use --batch for multiple jobs.")
+        setattr(namespace, self.dest, values)
 
-    results = [None] * len(items)
-    with ThreadPoolExecutor(max_workers=args.concurrency) as ex:
-        futures = {ex.submit(task, i, dict(item)): i for i, item in enumerate(items)}
-        for f in as_completed(futures):
-            results[futures[f]] = f.result()
-    print(json.dumps(build_batch_summary(results), ensure_ascii=False, indent=2))
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("prompt", nargs="?")
+    parser.add_argument("--prompt-file", action=SingleValue, help="UTF-8 text file")
+    parser.add_argument(
+        "--voice",
+        action="append",
+        help="Repeat up to 6: WAV/MP3 path, URL, speaker://ID or file://file-v-...",
+    )
+    parser.add_argument("--image", action=SingleValue, help="Reference image path or URL")
+    parser.add_argument("--video", action=SingleValue, help="Reference video URL or TOS URI")
+    parser.add_argument(
+        "--separate", action=SingleValue, help="Split WAV/MP3 path or URL according to prompt"
+    )
+    parser.add_argument(
+        "--dub", action=SingleValue, help="Translate a video URL or TOS URI without a prompt"
+    )
+    parser.add_argument("--target-language", action=SingleValue, choices=LANGUAGES)
+    parser.add_argument("--term", action="append", help="Repeat SOURCE=TARGET or HOTWORD")
+    parser.add_argument(
+        "--custom-subtitle", action=SingleValue, help="Target SRT URL or TOS URI instead of translation"
+    )
+    parser.add_argument("--dialogue-enhancement", choices=["off", "low", "medium", "high"])
+    parser.add_argument(
+        "--include",
+        action="append",
+        choices=sorted(SUBS | SOURCE_SUBS | {"video_url"}),
+        help="Repeat for additional artifacts",
+    )
+    parser.add_argument("--format", choices=FORMATS)
+    for opt in ("sample-rate", "speech-rate", "loudness-rate", "pitch-rate"):
+        parser.add_argument("--" + opt, type=int)
+    parser.add_argument("--watermark", action="store_true", default=None)
+    parser.add_argument("--list-speakers", action="store_true")
+    parser.add_argument("--filter", action="append", default=[])
+    parser.add_argument("--sort", choices=["heat"])
+    parser.add_argument(
+        "--batch", action=SingleValue, help="JSON array or @file.json, one set of options per job"
+    )
+    parser.add_argument(
+        "--resume-downloads",
+        action=SingleValue,
+        type=Path,
+        metavar="JOB_DIR",
+        help="Retry only unfinished downloads from a local job",
+    )
+    parser.add_argument("--concurrency", type=int, choices=range(1, 6), default=3)
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Validate and show redacted requests without network access",
+    )
+    parser.add_argument("-o", "--output-dir", type=Path, default=Path("seedaudio-output"))
+    args = vars(parser.parse_args())
+    listing, filters, sort = args.pop("list_speakers"), args.pop("filter"), args.pop("sort")
+    batch, concurrency = args.pop("batch"), args.pop("concurrency")
+    dry, output = args.pop("dry_run"), args.pop("output_dir")
+    prompt_file = args.pop("prompt_file")
+    resume = args.pop("resume_downloads")
+    options = {k: v for k, v in args.items() if v is not None}
+    if resume is not None:
+        require(
+            not (listing or filters or sort or options or dry) and batch is None and prompt_file is None,
+            "Use --resume-downloads by itself",
+        )
+        state = json.loads((resume / ".pending.json").read_text(encoding="utf-8"))
+        require(
+            isinstance(state, dict)
+            and isinstance(state.get("result"), dict)
+            and isinstance(state.get("pending"), dict),
+            "Invalid checkpoint",
+        )
+        with httpx.Client() as client:
+            download_pending(client, resume, state["result"], state["pending"], time.monotonic())
+        return state["result"]
+    if listing:
+        require(
+            not options and batch is None and prompt_file is None,
+            "Use --list-speakers alone with --filter/--sort",
+        )
+        return list_speakers(filters, sort)
+    require(not filters and sort is None, "--filter/--sort require --list-speakers")
+    if batch is not None:
+        require(not options and prompt_file is None, "Put all generation options in each batch item")
+        jobs = json.loads(
+            Path(batch[1:]).read_text(encoding="utf-8") if batch.startswith("@") else batch
+        )
+        require(isinstance(jobs, list) and jobs, "Expected a nonempty JSON array")
+    else:
+        if prompt_file is not None:
+            require("prompt" not in options, "Use prompt or --prompt-file")
+            options["prompt"] = Path(prompt_file).read_text(encoding="utf-8")
+        jobs = [options]
+    key = None if dry else load_key()
+    pacer = Pacer()
+    with httpx.Client(timeout=httpx.Timeout(1800, connect=30)) as client:
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            results = list(pool.map(lambda job: execute(client, job, output, key, pacer), jobs))
+    if batch is None:
+        return results[0]
+    failures = sum(bool(r["error"]) for r in results)
+    return {
+        "results": results,
+        "success_count": len(jobs) - failures,
+        "fail_count": failures,
+        "estimated_cost_yuan": round(sum(r.get("estimated_cost_yuan", 0) for r in results), 6),
+    }
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        report = main()
+    except (OSError, ValueError) as exc:
+        report = {"error": str(exc)}
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    raise SystemExit(int(bool(report.get("error") or report.get("fail_count"))))
