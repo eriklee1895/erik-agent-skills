@@ -28,10 +28,10 @@ with usage instructions, requirements, and supporting references.
 | [avatar-creator](./avatar-creator/SKILL.md) | Create static avatar images, distinct-character families, same-character sets, and fixed Seedance GIF/MP4 animations. Uses available image tools; animation requires Ark credentials, uv, and ffmpeg with no other skill dependency. Does not build interactive 3D runtimes. |
 | [live-avatar-3d](./live-avatar-3d/SKILL.md) | Turn a character image into a no-build interactive 3D browser avatar with orbit, gestures, and optional local microphone mouth motion. |
 | [seedance-video-gen](./seedance-video-gen/SKILL.md) | Generate, edit, and extend videos with Seedance 2.5 standard (default, including 4K output) or explicitly requested flash, using text, images, or multimodal references. |
-| [volcengine-bigmusic-bgm](./volcengine-bigmusic-bgm/SKILL.md) | Generate instrumental background music for video and article media workflows. |
+| [volcengine-bigmusic-bgm](./volcengine-bigmusic-bgm/SKILL.md) | Generate 30–120 seconds of instrumental music with BigMusic v5.0 using a target duration or ordered sections. |
 | [volcengine-tts](./volcengine-tts/SKILL.md) | Synthesize speech audio with Volcano Engine's text-to-speech models. |
 | [volcengine-transcribe](./volcengine-transcribe/SKILL.md) | Transcribe audio/video to text with Volcano Engine's speech recognition and generate SRT/VTT subtitles; speaker diarization and ffmpeg video extraction built in. |
-| [seed-audio-gen](./seed-audio-gen/SKILL.md) | Create audio scenes up to six minutes with Seed Audio 1.5, score video with up to six voice references, separate up to six stems, or dub Chinese and English videos into 30 target languages. |
+| [seed-audio-gen](./seed-audio-gen/SKILL.md) | Create audio scenes, standalone BGM or timed scores up to six minutes with Seed Audio 1.5, score video with up to six voice references, separate up to six stems, or dub Chinese and English videos into 30 target languages. |
 
 For avatars, `avatar-creator` produces images, image sets, and looping GIF/MP4
 assets. `live-avatar-3d` builds interactive 3D characters. Choose by the output

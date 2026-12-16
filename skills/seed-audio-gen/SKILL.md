@@ -1,9 +1,11 @@
 ---
 name: seed-audio-gen
 description: >
-  用火山方舟豆包 Seed Audio 1.5 创作场景音、广播剧、播客、纯音效或配乐，支持多角色音色参考、
+  用火山方舟豆包 Seed Audio 1.5 生成 BGM、独立背景音乐、解说配乐、片头片尾、按时间轴卡点的纯器乐、
+  场景音、广播剧、播客与纯音效，支持多角色音色参考、
   图片配音、视频拟音与重新配音、音轨分离、提取人声或背景音乐、视频翻译配音和双语字幕。
-  Use for performed audio scenes, video-to-audio Foley, multi-voice generation, stem separation and multilingual video dubbing.
+  逐字长篇朗读、SSML 和实时流式场景优先用专用 TTS。
+  Use for instrumental background music, video scoring, Foley, multi-voice scenes, stem separation and multilingual dubbing.
 ---
 
 # Seed Audio 1.5
@@ -13,6 +15,18 @@ description: >
 按用户要的成品选一行，先读对应的 Reference，再按示例替换文案、文件和语言。只要提示词时直接交付声音脚本，跳过模型调用。
 
 所有场景共用 [`scripts/seed-audio-gen.py`](scripts/seed-audio-gen.py)，固定模型 `doubao-seed-audio-1-5-261128`。在技能目录下设 `SA=scripts/seed-audio-gen.py`。从用户项目执行时，把 `SA` 设为本技能脚本的绝对路径，素材路径相对当前工作目录。
+
+### BGM 与纯音乐
+
+| 场景 | 先读 Reference | CLI 示例 |
+|---|---|---|
+| **独立 BGM、口播与解说配乐** | [bgm-and-instrumental.md](references/bgm-and-instrumental.md#独立配乐与旁白留白) | `uv run "$SA" '60 秒无人声纯器乐。木琴短句与轻鼓交替，给解说留白，无音效。'` |
+| **片头、片尾、转场短音乐** | [bgm-and-instrumental.md](references/bgm-and-instrumental.md#片头片尾与转场) | `uv run "$SA" '8 秒纯器乐片头，钢琴三音上行，末两秒自然收束。无人声，无音效。'` |
+| **按分镜时间轴卡点** | [bgm-and-instrumental.md](references/bgm-and-instrumental.md#按分镜卡点) | `uv run "$SA" --prompt-file score.txt --sample-rate 48000` |
+| **长篇阅读、冥想或循环配乐** | [bgm-and-instrumental.md](references/bgm-and-instrumental.md#长篇与循环) | `uv run "$SA" --prompt-file reading.txt --format wav` |
+| **按已有视频画面配乐** | [bgm-and-instrumental.md](references/bgm-and-instrumental.md#根据画面配乐) | `uv run "$SA" '纯器乐配乐，远景弦乐展开，近景只留钢琴。无人声，无拟音。' --video "$VIDEO_URL" --include video_url` |
+
+只需独立音乐轨时省略 `--include video_url`。只需雨声、脚步等非音乐声源时选下方的纯音效场景。
 
 ### 已有音频或视频
 
@@ -31,7 +45,7 @@ description: >
 | 场景 | 先读 Reference | CLI 示例 |
 |---|---|---|
 | **场景音、广告、播客** · 人声与音效混音 | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md) | `uv run "$SA" '门铃响两下。女声轻声说：“请进。”钢琴渐入。' --include subtitles.srt` |
-| **纯音效、环境声或器乐** | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md#用时间轴控制节奏) | `uv run "$SA" '[0s:12s] 雨打铁皮屋顶，最后两秒渐弱。无人声，无音乐。'` |
+| **纯音效、环境声** | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md#用时间轴控制节奏) | `uv run "$SA" '[0s:12s] 雨打铁皮屋顶，最后两秒渐弱。无人声，无音乐。'` |
 | **图片配音** · 按人物特征选声 | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md) | `uv run "$SA" '画中人笑着说：“好久不见。”' --image portrait.jpg` |
 | **多人对白、跨集音色复用** | [voice-cloning-and-consistency.md](references/voice-cloning-and-consistency.md) | `uv run "$SA" '@音频1 问：“到了吗？” @音频2 答：“快了。”' --voice a.wav --voice b.mp3` |
 | **长篇广播剧、有声书** · 读取时间轴脚本 | [seedaudio-prompt-guide.md](references/seedaudio-prompt-guide.md#长稿和时长控制) | `uv run "$SA" --prompt-file chapter.txt --include subtitles.jsonl` |
@@ -67,4 +81,4 @@ uv run "$SA" --dub "$VIDEO_URL" --target-language ja --term '月港=月の港' -
 | 批量生成或同片多语翻配，每种语言单独一项 | `uv run "$SA" --batch @jobs.json --concurrency 3` |
 | 只补下载缺失文件，`JOB_DIR` 取结果里的 `resume_downloads` | `uv run "$SA" --resume-downloads "$JOB_DIR"` |
 
-默认并发 3，上限 5。长任务可能运行十几分钟。限流时等原进程自动重试，避免重复提交。最终失败时查 `attempts`、`retries`、请求 ID 和已下载文件，只处理失败项。
+默认并发 3，上限 5。按 Ctrl-C 会停止等待中的提交与重试，已发送的请求仍可能完成并计费。长任务可能运行十几分钟。限流时等原进程自动重试，避免重复提交。最终失败时查 `attempts`、`retries`、请求 ID 和已下载文件，只处理失败项。
