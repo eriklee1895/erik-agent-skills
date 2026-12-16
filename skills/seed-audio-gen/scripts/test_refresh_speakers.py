@@ -96,7 +96,6 @@ def test_curated_md_file_is_seed_tts_2():
     assert text.startswith("# seed-tts-2.0 音色速查（精选）")
     assert "ResourceID=seed-tts-2.0" in text
     assert "尚未按" not in text
-    assert "seed-audio-1.0 音色" not in text
 
 
 def test_description_newlines_collapsed_in_table():

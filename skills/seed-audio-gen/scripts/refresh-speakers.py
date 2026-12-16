@@ -9,7 +9,7 @@
 # ///
 """refresh-speakers.py — 从 ListSpeakers API 拉全量音色并更新 speakers.json + speakers.md。
 
-低频手动运行，需 VOLC_ACCESSKEY / VOLC_SECRETKEY（AK/SK 鉴权，非合成接口的 VOLC_SPEECH_API_KEY）。
+低频手动运行，需 VOLC_ACCESSKEY / VOLC_SECRETKEY（AK/SK 鉴权，非合成接口的 ARK_API_KEY）。
 volcenginesdkcore / volcenginesdkspeechsaasprod 为内部 SDK 包，需预先从内部 registry 安装。
 
 用法:

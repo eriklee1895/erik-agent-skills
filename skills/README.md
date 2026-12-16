@@ -31,7 +31,7 @@ with usage instructions, requirements, and supporting references.
 | [volcengine-bigmusic-bgm](./volcengine-bigmusic-bgm/SKILL.md) | Generate instrumental background music for video and article media workflows. |
 | [volcengine-tts](./volcengine-tts/SKILL.md) | Synthesize speech audio with Volcano Engine's text-to-speech models. |
 | [volcengine-transcribe](./volcengine-transcribe/SKILL.md) | Transcribe audio/video to text with Volcano Engine's speech recognition and generate SRT/VTT subtitles; speaker diarization and ffmpeg video extraction built in. |
-| [seed-audio-gen](./seed-audio-gen/SKILL.md) | Generate complete mixed audio scenes (voice + SFX + BGM) with the generative seed-audio-1.0 model; multi-reference voice cloning, sound effects, and directed dialogue in one call. |
+| [seed-audio-gen](./seed-audio-gen/SKILL.md) | Create audio scenes up to six minutes with Seed Audio 1.5, score video with up to six voice references, separate up to six stems, or dub Chinese and English videos into 30 target languages. |
 
 For avatars, `avatar-creator` produces images, image sets, and looping GIF/MP4
 assets. `live-avatar-3d` builds interactive 3D characters. Choose by the output
