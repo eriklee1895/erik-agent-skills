@@ -28,7 +28,7 @@
 | [live-avatar-3d](./live-avatar-3d/SKILL.md) | 将角色图制作成无需构建步骤的交互式 3D 网页头像，支持环视、动作和可选的本地麦克风嘴型。 |
 | [seedance-video-gen](./seedance-video-gen/SKILL.md) | 使用 Seedance 2.5 标准版（默认，支持 4K 输出）或明确指定的 flash，根据文本、图片或多模态参考生成、编辑和延长视频。 |
 | [volcengine-bigmusic-bgm](./volcengine-bigmusic-bgm/SKILL.md) | 为视频和文章媒体工作流生成无人声背景音乐。 |
-| [volcengine-tts](./volcengine-tts/SKILL.md) | 使用火山引擎语音合成模型生成语音音频。 |
+| [volcengine-tts](./volcengine-tts/SKILL.md) | 使用火山引擎豆包语音合成大模型 3.0 生成多语种配音，支持情感标签、发音词典和字词级时间戳。 |
 | [volcengine-transcribe](./volcengine-transcribe/SKILL.md) | 用火山引擎语音识别将音视频转写为文本并生成 SRT/VTT 字幕；内置说话人分离与 ffmpeg 视频抽音轨。 |
 | [seed-audio-gen](./seed-audio-gen/SKILL.md) | 用 Seed Audio 1.5 单次生成最长 6 分钟的场景音，支持视频参考配音、最多 6 个音色参考、最多 6 轨分离，以及中英文视频翻配至 30 个目标语种。 |
 
