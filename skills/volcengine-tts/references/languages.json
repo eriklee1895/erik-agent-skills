@@ -1,0 +1,478 @@
+{
+  "af": {
+    "name": "南非荷兰语（南非）",
+    "subtitle": false
+  },
+  "am": {
+    "name": "阿姆哈拉语（埃塞俄比亚）",
+    "subtitle": false
+  },
+  "ar": {
+    "name": "阿拉伯语（沙特阿拉伯）",
+    "subtitle": true
+  },
+  "as": {
+    "name": "阿萨姆语（印度）",
+    "subtitle": false
+  },
+  "ast": {
+    "name": "阿斯图里亚斯语（西班牙）",
+    "subtitle": false
+  },
+  "az": {
+    "name": "阿塞拜疆语（阿塞拜疆）",
+    "subtitle": false
+  },
+  "be": {
+    "name": "白俄罗斯语（白俄罗斯）",
+    "subtitle": false
+  },
+  "bg": {
+    "name": "保加利亚语（保加利亚）",
+    "subtitle": false
+  },
+  "bn": {
+    "name": "孟加拉语（孟加拉国）",
+    "subtitle": true
+  },
+  "bs": {
+    "name": "波斯尼亚语（波斯尼亚和黑塞哥维那）",
+    "subtitle": false
+  },
+  "ca": {
+    "name": "加泰罗尼亚语（西班牙）",
+    "subtitle": false
+  },
+  "ceb": {
+    "name": "宿务语（菲律宾）",
+    "subtitle": false
+  },
+  "ckb": {
+    "name": "索拉尼库尔德语（伊拉克）",
+    "subtitle": false
+  },
+  "cs": {
+    "name": "捷克语（捷克）",
+    "subtitle": false
+  },
+  "cy": {
+    "name": "威尔士语（英国）",
+    "subtitle": false
+  },
+  "da": {
+    "name": "丹麦语（丹麦）",
+    "subtitle": false
+  },
+  "de": {
+    "name": "德语（德国）",
+    "subtitle": true
+  },
+  "el": {
+    "name": "希腊语（希腊）",
+    "subtitle": true
+  },
+  "en": {
+    "name": "英语（美国）",
+    "subtitle": true
+  },
+  "en-GB": {
+    "name": "英语（英国）",
+    "subtitle": true
+  },
+  "es": {
+    "name": "西班牙语（西班牙）",
+    "subtitle": true
+  },
+  "es-MX": {
+    "name": "西班牙语（墨西哥）",
+    "subtitle": true
+  },
+  "et": {
+    "name": "爱沙尼亚语（爱沙尼亚）",
+    "subtitle": false
+  },
+  "fa": {
+    "name": "波斯语（伊朗）",
+    "subtitle": false
+  },
+  "fi": {
+    "name": "芬兰语（芬兰）",
+    "subtitle": false
+  },
+  "fil": {
+    "name": "菲律宾语（菲律宾）",
+    "subtitle": true
+  },
+  "fr": {
+    "name": "法语（法国）",
+    "subtitle": true
+  },
+  "fuv": {
+    "name": "尼日利亚富拉语（尼日利亚）",
+    "subtitle": false
+  },
+  "gl": {
+    "name": "加利西亚语（西班牙）",
+    "subtitle": false
+  },
+  "gu": {
+    "name": "古吉拉特语（印度）",
+    "subtitle": false
+  },
+  "ha": {
+    "name": "豪萨语（尼日利亚）",
+    "subtitle": false
+  },
+  "he": {
+    "name": "希伯来语（以色列）",
+    "subtitle": false
+  },
+  "hi": {
+    "name": "印地语（印度）",
+    "subtitle": false
+  },
+  "hr": {
+    "name": "克罗地亚语（克罗地亚）",
+    "subtitle": false
+  },
+  "hu": {
+    "name": "匈牙利语（匈牙利）",
+    "subtitle": false
+  },
+  "hy": {
+    "name": "亚美尼亚语（亚美尼亚）",
+    "subtitle": false
+  },
+  "id": {
+    "name": "印度尼西亚语（印度尼西亚）",
+    "subtitle": true
+  },
+  "ig": {
+    "name": "伊博语（尼日利亚）",
+    "subtitle": false
+  },
+  "is": {
+    "name": "冰岛语（冰岛）",
+    "subtitle": false
+  },
+  "it": {
+    "name": "意大利语（意大利）",
+    "subtitle": true
+  },
+  "ja": {
+    "name": "日语（日本）",
+    "subtitle": true
+  },
+  "jv": {
+    "name": "爪哇语（印度尼西亚）",
+    "subtitle": false
+  },
+  "ka": {
+    "name": "格鲁吉亚语（格鲁吉亚）",
+    "subtitle": false
+  },
+  "kam": {
+    "name": "坎巴语（肯尼亚）",
+    "subtitle": false
+  },
+  "kea": {
+    "name": "佛得角克里奥尔语（佛得角）",
+    "subtitle": false
+  },
+  "kk": {
+    "name": "哈萨克语（哈萨克斯坦）",
+    "subtitle": false
+  },
+  "km": {
+    "name": "高棉语（柬埔寨）",
+    "subtitle": false
+  },
+  "kn": {
+    "name": "卡纳达语（印度）",
+    "subtitle": false
+  },
+  "ko": {
+    "name": "韩语（韩国）",
+    "subtitle": true
+  },
+  "ky": {
+    "name": "吉尔吉斯语（吉尔吉斯斯坦）",
+    "subtitle": false
+  },
+  "lb": {
+    "name": "卢森堡语（卢森堡）",
+    "subtitle": false
+  },
+  "lg": {
+    "name": "卢干达语（乌干达）",
+    "subtitle": false
+  },
+  "ln": {
+    "name": "林加拉语（刚果民主共和国）",
+    "subtitle": false
+  },
+  "lo": {
+    "name": "老挝语（老挝）",
+    "subtitle": false
+  },
+  "lt": {
+    "name": "立陶宛语（立陶宛）",
+    "subtitle": false
+  },
+  "luo": {
+    "name": "卢奥语（肯尼亚）",
+    "subtitle": false
+  },
+  "lv": {
+    "name": "拉脱维亚语（拉脱维亚）",
+    "subtitle": false
+  },
+  "mi": {
+    "name": "毛利语（新西兰）",
+    "subtitle": false
+  },
+  "mk": {
+    "name": "马其顿语（马其顿）",
+    "subtitle": false
+  },
+  "ml": {
+    "name": "马拉雅拉姆语（印度）",
+    "subtitle": false
+  },
+  "mn": {
+    "name": "蒙古语（蒙古）",
+    "subtitle": false
+  },
+  "mr": {
+    "name": "马拉地语（印度）",
+    "subtitle": false
+  },
+  "ms": {
+    "name": "马来语（马来西亚）",
+    "subtitle": true
+  },
+  "mt": {
+    "name": "马耳他语（马耳他）",
+    "subtitle": false
+  },
+  "my": {
+    "name": "缅甸语（缅甸）",
+    "subtitle": false
+  },
+  "ne": {
+    "name": "尼泊尔语（尼泊尔）",
+    "subtitle": false
+  },
+  "nl": {
+    "name": "荷兰语（荷兰）",
+    "subtitle": true
+  },
+  "no": {
+    "name": "挪威语（挪威）",
+    "subtitle": false
+  },
+  "nso": {
+    "name": "北索托语（南非）",
+    "subtitle": false
+  },
+  "ny": {
+    "name": "齐切瓦语（马拉维）",
+    "subtitle": false
+  },
+  "oc": {
+    "name": "奥克语（法国）",
+    "subtitle": false
+  },
+  "ory": {
+    "name": "奥里亚语（印度）",
+    "subtitle": false
+  },
+  "pa": {
+    "name": "旁遮普语（巴基斯坦）",
+    "subtitle": false
+  },
+  "pl": {
+    "name": "波兰语（波兰）",
+    "subtitle": true
+  },
+  "ps": {
+    "name": "普什图语（巴基斯坦）",
+    "subtitle": false
+  },
+  "pt": {
+    "name": "葡萄牙语（葡萄牙）",
+    "subtitle": true
+  },
+  "pt-BR": {
+    "name": "葡萄牙语（巴西）",
+    "subtitle": true
+  },
+  "ro": {
+    "name": "罗马尼亚语（罗马尼亚）",
+    "subtitle": true
+  },
+  "ru": {
+    "name": "俄语（俄罗斯）",
+    "subtitle": true
+  },
+  "sd": {
+    "name": "信德语（巴基斯坦）",
+    "subtitle": false
+  },
+  "sk": {
+    "name": "斯洛伐克语（斯洛伐克）",
+    "subtitle": false
+  },
+  "sl": {
+    "name": "斯洛文尼亚语（斯洛文尼亚）",
+    "subtitle": false
+  },
+  "sn": {
+    "name": "修纳语（津巴布韦）",
+    "subtitle": false
+  },
+  "sq": {
+    "name": "阿尔巴尼亚语（阿尔巴尼亚）",
+    "subtitle": false
+  },
+  "sr": {
+    "name": "塞尔维亚语（塞尔维亚）",
+    "subtitle": false
+  },
+  "sv": {
+    "name": "瑞典语（瑞典）",
+    "subtitle": false
+  },
+  "sw": {
+    "name": "斯瓦希里语（肯尼亚）",
+    "subtitle": false
+  },
+  "ta": {
+    "name": "泰米尔语（印度）",
+    "subtitle": false
+  },
+  "te": {
+    "name": "泰卢固语（印度）",
+    "subtitle": false
+  },
+  "tg": {
+    "name": "塔吉克语（塔吉克斯坦）",
+    "subtitle": false
+  },
+  "th": {
+    "name": "泰语（泰国）",
+    "subtitle": true
+  },
+  "tr": {
+    "name": "土耳其语（土耳其）",
+    "subtitle": true
+  },
+  "uk": {
+    "name": "乌克兰语（乌克兰）",
+    "subtitle": true
+  },
+  "umb": {
+    "name": "乌姆本杜语（安哥拉）",
+    "subtitle": false
+  },
+  "ur": {
+    "name": "乌尔都语（巴基斯坦）",
+    "subtitle": false
+  },
+  "uz": {
+    "name": "乌兹别克语（乌兹别克斯坦）",
+    "subtitle": false
+  },
+  "vi": {
+    "name": "越南语（越南）",
+    "subtitle": true
+  },
+  "wo": {
+    "name": "沃洛夫语（塞内加尔）",
+    "subtitle": false
+  },
+  "xh": {
+    "name": "科萨语（南非）",
+    "subtitle": false
+  },
+  "yo": {
+    "name": "约鲁巴语（尼日利亚）",
+    "subtitle": false
+  },
+  "yue": {
+    "name": "粤语（中国大陆）",
+    "subtitle": true
+  },
+  "zh": {
+    "name": "中文（中国大陆）",
+    "subtitle": true
+  },
+  "zh-CN-x-beijing": {
+    "name": "中文（北京话）",
+    "subtitle": true
+  },
+  "zh-CN-x-changsha": {
+    "name": "中文（长沙话）",
+    "subtitle": true
+  },
+  "zh-CN-x-dongbei": {
+    "name": "中文（东北话）",
+    "subtitle": true
+  },
+  "zh-CN-x-henan": {
+    "name": "中文（河南话）",
+    "subtitle": true
+  },
+  "zh-CN-x-hubei": {
+    "name": "中文（湖北话）",
+    "subtitle": true
+  },
+  "zh-CN-x-kejia": {
+    "name": "中文（客家话）",
+    "subtitle": true
+  },
+  "zh-CN-x-minnan": {
+    "name": "中文（闽南语）",
+    "subtitle": true
+  },
+  "zh-CN-x-nanchang": {
+    "name": "中文（南昌话）",
+    "subtitle": true
+  },
+  "zh-CN-x-nanjing": {
+    "name": "中文（南京话）",
+    "subtitle": true
+  },
+  "zh-CN-x-shaanxi": {
+    "name": "中文（陕西话）",
+    "subtitle": true
+  },
+  "zh-CN-x-shandong": {
+    "name": "中文（山东话）",
+    "subtitle": true
+  },
+  "zh-CN-x-shanghai": {
+    "name": "中文（上海话）",
+    "subtitle": true
+  },
+  "zh-CN-x-sichuan": {
+    "name": "中文（四川话）",
+    "subtitle": true
+  },
+  "zh-CN-x-taiwan": {
+    "name": "中文（台湾口音）",
+    "subtitle": true
+  },
+  "zh-CN-x-tangshan": {
+    "name": "中文（唐山话）",
+    "subtitle": true
+  },
+  "zh-CN-x-tianjin": {
+    "name": "中文（天津话）",
+    "subtitle": true
+  },
+  "zu": {
+    "name": "祖鲁语（南非）",
+    "subtitle": false
+  }
+}

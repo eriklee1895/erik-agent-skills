@@ -29,7 +29,7 @@ with usage instructions, requirements, and supporting references.
 | [live-avatar-3d](./live-avatar-3d/SKILL.md) | Turn a character image into a no-build interactive 3D browser avatar with orbit, gestures, and optional local microphone mouth motion. |
 | [seedance-video-gen](./seedance-video-gen/SKILL.md) | Generate, edit, and extend videos with Seedance 2.5 standard (default, including 4K output) or explicitly requested flash, using text, images, or multimodal references. |
 | [volcengine-bigmusic-bgm](./volcengine-bigmusic-bgm/SKILL.md) | Generate 30–120 seconds of instrumental music with BigMusic v5.0 using a target duration or ordered sections. |
-| [volcengine-tts](./volcengine-tts/SKILL.md) | Synthesize speech audio with Volcano Engine's text-to-speech models. |
+| [volcengine-tts](./volcengine-tts/SKILL.md) | Generate multilingual voiceovers with Doubao SeedTTS 3.0, expressive tags, pronunciation rules and word timestamps. |
 | [volcengine-transcribe](./volcengine-transcribe/SKILL.md) | Transcribe audio/video to text with Volcano Engine's speech recognition and generate SRT/VTT subtitles; speaker diarization and ffmpeg video extraction built in. |
 | [seed-audio-gen](./seed-audio-gen/SKILL.md) | Create audio scenes, standalone BGM or timed scores up to six minutes with Seed Audio 1.5, score video with up to six voice references, separate up to six stems, or dub Chinese and English videos into 30 target languages. |
 

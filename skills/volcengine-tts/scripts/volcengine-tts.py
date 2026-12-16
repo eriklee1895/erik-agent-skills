@@ -1,656 +1,483 @@
 #!/usr/bin/env -S uv run
 # /// script
 # requires-python = ">=3.12"
-# dependencies = [
-#   "requests>=2.32",
-#   "mutagen>=1.47",
-#   "python-dotenv>=1.0",
-# ]
+# dependencies = ["requests>=2.32", "mutagen>=1.47", "python-dotenv>=1.0", "pydantic>=2.8"]
 # ///
-
-"""
-Volcengine TTS — Doubao Speech Synthesis Model 2.0 (seed-tts-2.0).
-
-Single sentence:
-    uv run volcengine-tts.py "你好世界"
-
-Batch mode:
-    uv run volcengine-tts.py --batch '[{"text":"第一句"},{"text":"第二句"}]'
-
-List speakers (local table, no API call):
-    uv run volcengine-tts.py --list-speakers
-
-API docs: https://www.volcengine.com/docs/6561/2528925?lang=zh
-"""
-
-from __future__ import annotations
+"""Doubao SeedTTS 3.0 HTTP streaming synthesis and offline catalog lookup."""
 
 import argparse
 import base64
 import json
 import os
+import re
 import sys
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Optional
+from typing import Literal
+from urllib.parse import quote
 
 import requests
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 from mutagen.mp3 import MP3
+from mutagen.oggopus import OggOpus
+from mutagen import MutagenError
+from pydantic import BaseModel, ConfigDict, Field
 
-# ── API constants ──────────────────────────────────────────────────────────
-
-API_BASE = "https://openspeech.bytedance.com"
-TTS_ENDPOINT = f"{API_BASE}/api/v3/tts/unidirectional"
-
-RESOURCE_ID = "seed-tts-2.0"
-SCRIPT_DIR = Path(__file__).resolve().parent
-SKILL_DIR = SCRIPT_DIR.parent
-SPEAKERS_JSON = SKILL_DIR / "references" / "speakers.json"
-DEFAULT_SPEAKER = "zh_female_vv_uranus_bigtts"
-DEFAULT_FORMAT = "mp3"
-DEFAULT_SAMPLE_RATE = 24000
-DEFAULT_CONCURRENCY = 3
-MAX_RETRIES = 3
-RETRY_BACKOFF_BASE = 1.0  # seconds, exponential: base * 2^attempt
-
-# Error codes that warrant a retry
-RETRYABLE_VOLCANO_CODES = {"55000000"}  # service internal errors
-RETRYABLE_HTTP_STATUS = {429, 500, 502, 503, 504}
-
-# API success codes (volcano v3 uses 20000000 for success, 0 is also valid)
-API_SUCCESS_CODES = {0, 20000000}
+MODEL = "doubao-seed-tts-3.0"
+BASE = "https://voice.cn-beijing.volces.com/api/v3/text-to-speech"
+CLOSED = "TTS_STREAM_FINAL_REASON_CLOSED"
+REF = Path(__file__).resolve().parents[1] / "references"
 
 
-# ── Environment ────────────────────────────────────────────────────────────
-
-def load_api_key() -> str:
-    """Load VOLC_SPEECH_API_KEY with three-level fallback."""
-    # Level 1: already in environment
-    key = os.environ.get("VOLC_SPEECH_API_KEY", "").strip()
-    if key:
-        return key
-
-    # Level 2: .env in current working directory
-    cwd_env = Path.cwd() / ".env"
-    if cwd_env.exists():
-        load_dotenv(cwd_env)
-        key = os.environ.get("VOLC_SPEECH_API_KEY", "").strip()
-        if key:
-            return key
-
-    # Level 3: user-level config
-    user_env = Path.home() / ".volcengine.env"
-    if user_env.exists():
-        load_dotenv(user_env)
-        key = os.environ.get("VOLC_SPEECH_API_KEY", "").strip()
-        if key:
-            return key
-
-    die("VOLC_SPEECH_API_KEY not found. Set it via environment, .env file, or ~/.volcengine.env")
+def read_table(name):
+    return json.loads((REF / f"{name}.json").read_text(encoding="utf-8"))
 
 
-# ── Helpers ────────────────────────────────────────────────────────────────
-
-def die(msg: str, code: int = 1) -> None:
-    print(json.dumps({"error": msg}), file=sys.stderr)
-    sys.exit(code)
-
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-
-
-def get_mp3_duration_ms(path: Path) -> int:
-    """Read MP3 duration in milliseconds from file header."""
-    try:
-        audio = MP3(str(path))
-        if audio.info.length is not None:
-            return int(audio.info.length * 1000)
-    except Exception:
-        pass
-    return 0
+VOICES = read_table("speakers")
+LANGUAGES = read_table("languages")
+TAGS = read_table("tags")
+PRESETS = {
+    key.casefold(): v["voice_id"]
+    for v in VOICES
+    for key in (v["voice_id"], v["name"], v["name"].removesuffix(" 3.0"))
+}
 
 
-def ensure_dir(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
+def load_api_key():
+    name = "VOLC_SPEECH_API_KEY"
+    key = os.environ.get(name, "").strip()
+    for path in (Path.cwd() / ".env", Path.home() / ".volcengine.env"):
+        if not key and path.is_file():
+            key = (dotenv_values(path).get(name) or "").strip()
+    if not key:
+        raise ValueError(f"Set {name} in the environment, .env or ~/.volcengine.env")
+    return key
 
 
-# ── Retry ──────────────────────────────────────────────────────────────────
+def query_speakers(filters):
+    result = VOICES
+    for expr in filters:
+        field, _, value = expr.partition("=")
+        if field == "scene" and value:
+            result = [v for v in result if value in v["scenes"]]
+        elif field in {"native", "gender", "accent", "name", "voice_id"} and value:
+            result = [v for v in result if v[field] == value]
+        else:
+            raise ValueError(
+                "Use scene, native, gender, accent, name or voice_id with =value"
+            )
+    return {"total": len(result), "speakers": result}
 
-def is_retryable(status_code: int, volcano_code: Optional[str]) -> bool:
-    if status_code in RETRYABLE_HTTP_STATUS:
+
+class Options(BaseModel):
+    """The CLI and each batch item use exactly the same parameter validation."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    text: str = Field(min_length=1, max_length=10000)
+    speaker: str = "Vivi"
+    custom_voice: bool = False
+    language: str = "auto"
+    format: Literal["mp3", "pcm", "ogg_opus"] = "mp3"
+    sample_rate: Literal[8000, 16000, 22050, 24000, 32000, 44100, 48000] | None = None
+    bit_rate: Literal[64000, 160000] | None = None
+    speed: float = Field(1, ge=0.5, le=2)
+    volume: float = Field(1, ge=0.5, le=2)
+    pitch: int = Field(0, ge=-12, le=12)
+    instructions: list[str] = Field(default_factory=list)
+    fidelity_boost: bool = True
+    dialect_boost: bool = False
+    similarity_boost: bool = False
+    subtitle: bool | None = None
+    tone: list[str] = Field(default_factory=list)
+    session_id: str | None = None
+    watermark: bool = False
+    text_normalization: bool = True
+    markdown_filter: bool = False
+    inline_tag: bool | None = None
+    ssml: bool = False
+    silence_duration: int = Field(0, ge=0, le=30000)
+
+    def output_format(self):
+        rate = self.sample_rate or (48000 if self.format == "ogg_opus" else 24000)
+        if self.format == "ogg_opus" and rate != 48000:
+            raise ValueError("ogg_opus requires 48000 Hz")
+        if self.format == "pcm" and self.bit_rate is not None:
+            raise ValueError("Omit bit_rate for pcm")
+        if self.format == "mp3" and rate == 8000 and self.bit_rate == 160000:
+            raise ValueError("8000 Hz MP3 requires 64000 bps")
+        output = {"format": self.format, "sample_rate": rate}
+        if self.format != "pcm":
+            output["bit_rate"] = self.bit_rate or 64000
+        return output
+
+    def parse_tags(self):
+        if self.inline_tag is False:
+            return False
+        if self.ssml:
+            if self.inline_tag or re.search(r"\[[^\[\]\n]{1,100}\]", self.text):
+                raise ValueError("SSML and inline tags are mutually exclusive")
+            return False
+        tags = re.findall(r"\[([^\[\]\n]{1,100})\]", self.text)
+        mode = TAGS["fidelity" if self.fidelity_boost else "standard"]
+        for tag in tags:
+            if tag not in mode and tag not in mode.values():
+                raise ValueError(
+                    f"[{tag}] unavailable in this mode. Check --list-tags or use --no-inline-tag for literal brackets and Markdown links"
+                )
         return True
-    if volcano_code and volcano_code in RETRYABLE_VOLCANO_CODES:
-        return True
-    return False
 
-
-# ── TTS API call ───────────────────────────────────────────────────────────
-
-def synthesize(
-    text: str,
-    *,
-    api_key: str,
-    speaker: str = DEFAULT_SPEAKER,
-    fmt: str = DEFAULT_FORMAT,
-    sample_rate: int = DEFAULT_SAMPLE_RATE,
-    speech_rate: int = 0,
-    loudness_rate: int = 0,
-    pitch: int = 0,
-    model: Optional[str] = None,
-    ssml: bool = False,
-    context_texts: Optional[list[str]] = None,
-    language: Optional[str] = None,
-    dialect: Optional[str] = None,
-    enable_latex: bool = False,
-    latex_parser: Optional[str] = None,
-    silence_duration: int = 0,
-    watermark: bool = False,
-    disable_markdown_filter: bool = False,
-    disable_emoji_filter: bool = False,
-    enable_subtitle: bool = True,
-) -> dict[str, Any]:
-    """Call the Volcengine TTS HTTP unidirectional streaming API.
-
-    Returns a dict with keys: audio_data (bytes), text_words, log_id,
-    words (list of word-level timestamps, empty unless enable_subtitle=True),
-    sentence_text (str), error.
-    On success, error is None. On failure, audio_data is empty.
-    """
-    request_id = str(uuid.uuid4())
-    headers = {
-        "X-Api-Key": api_key,
-        "X-Api-Resource-Id": RESOURCE_ID,
-        "X-Api-Request-Id": request_id,
-        "X-Control-Require-Usage-Tokens-Return": "*",
-        "Content-Type": "application/json",
-        "Connection": "keep-alive",
-    }
-
-    audio_params: dict[str, Any] = {
-        "format": fmt,
-        "sample_rate": sample_rate,
-    }
-    if speech_rate != 0:
-        audio_params["speech_rate"] = speech_rate
-    if loudness_rate != 0:
-        audio_params["loudness_rate"] = loudness_rate
-    if enable_subtitle:
-        audio_params["enable_subtitle"] = True
-
-    body: dict[str, Any] = {
-        "req_params": {
-            "text": text,
-            "speaker": speaker,
-            "audio_params": audio_params,
+    def build(self):
+        if not self.text.strip():
+            raise ValueError("Empty text")
+        if self.custom_voice:
+            voice = self.speaker.strip()
+            if (
+                not voice
+                or voice in {".", ".."}
+                or voice.casefold() in PRESETS
+                or voice.endswith(("_bigtts", "_tob"))
+            ):
+                raise ValueError(
+                    "Supply a registered 3.0 voice ID with --speaker and --custom-voice"
+                )
+        else:
+            voice = PRESETS.get(self.speaker.strip().casefold())
+            if not voice:
+                raise ValueError(
+                    "Unknown 3.0 preset. See --list-speakers or specify --custom-voice for registered voices"
+                )
+        if self.language != "auto" and self.language not in LANGUAGES:
+            raise ValueError(
+                "Unknown language_code. Check --list-languages (codes are case sensitive)"
+            )
+        supported = self.language == "auto" or LANGUAGES[self.language]["subtitle"]
+        if self.subtitle and not supported:
+            raise ValueError(f"{self.language} does not support subtitles")
+        if any(not s.strip() for s in self.instructions) or (
+            self.dialect_boost and not self.instructions
+        ):
+            raise ValueError(
+                "Provide a nonempty --instruction for dialect boost or expression control"
+            )
+        settings = dict(
+            speed=self.speed,
+            volume=self.volume,
+            pitch=self.pitch,
+            fidelity_boost=self.fidelity_boost,
+            dialect_boost=self.dialect_boost,
+            instructions=self.instructions,
+        )
+        if self.similarity_boost:
+            if not self.custom_voice:
+                raise ValueError("similarity_boost requires a cloned voice")
+            settings["similarity_boost"] = True
+        body = {
+            "model_id": MODEL,
+            "ssml" if self.ssml else "text": self.text,
+            "language_code": self.language,
+            "output_format": self.output_format(),
+            "voice_settings": settings,
+            "enable_subtitle": supported if self.subtitle is None else self.subtitle,
+            "enable_inline_tag": self.parse_tags(),
+            "enable_markdown_filter": self.markdown_filter,
+            "text_normalization": self.text_normalization,
+            "silence_duration": self.silence_duration,
         }
-    }
-    additions: dict[str, Any] = {}
+        if self.session_id is not None:
+            if not self.session_id.strip():
+                raise ValueError("Empty session_id")
+            body["session_id"] = self.session_id
+        if self.tone:
+            for rule in self.tone:
+                if rule.count("/") != 1 or not all(s.strip() for s in rule.split("/")):
+                    raise ValueError(
+                        "Use --tone 'source/replacement' or --tone '北京/(bei3)(jing1)'"
+                    )
+            body["pronunciation_dictionary"] = {"tone": self.tone}
+        if self.watermark:
+            body["watermark"] = {"aigc_watermark": True}
+        return voice, body
 
-    if model:
-        body["req_params"]["model"] = model
-    if ssml:
-        body["req_params"]["ssml"] = "1"
-    if context_texts:
-        body["req_params"]["context_texts"] = context_texts
-    if language:
-        body["req_params"]["explicit_language"] = language
-    if dialect:
-        body["req_params"]["explicit_dialect"] = dialect
-    if enable_latex or latex_parser:
-        additions["enable_latex_tn"] = True
-        additions["disable_markdown_filter"] = True
-    if latex_parser:
-        additions["latex_parser"] = latex_parser
-    if silence_duration > 0:
-        additions["silence_duration"] = silence_duration
-    if watermark:
-        additions["aigc_watermark"] = True
-    if disable_markdown_filter:
-        additions["disable_markdown_filter"] = True
-    if disable_emoji_filter:
-        additions["disable_emoji_filter"] = True
-    if pitch != 0:
-        additions["post_process"] = {"pitch": pitch}
-    if additions:
-        # API expects `additions` as a JSON-encoded string, not an object.
-        # Passing a dict triggers: "json: cannot unmarshal object into Go
-        # struct field TTSReqParams.req_params.additions of type string"
-        body["req_params"]["additions"] = json.dumps(additions)
 
-    last_error: Optional[str] = None
-    log_id: str = ""
+class ServiceError(Exception):
+    def __init__(self, status, frame, trace):
+        detail = frame.get("error") if isinstance(frame, dict) else None
+        detail = detail if isinstance(detail, dict) else {}
+        code = detail.get("code", "unknown")
+        for key in ("log_id", "request_id"):
+            if detail.get(key):
+                trace[key] = detail[key]
+        trace.update(http_status=status, error_code=code, param=detail.get("param"))
+        self.retry = (
+            status == 429
+            or status >= 500
+            or code
+            in {"rate_limit_exceeded", "concurrent_limit_exceeded", "internal_error"}
+        )
+        super().__init__(
+            f"HTTP {status} {code}: {detail.get('message', 'TTS request failed')}"
+        )
 
-    for attempt in range(MAX_RETRIES + 1):
+
+def read_events(response, audio, trace):
+    if response.status_code != 200:
         try:
-            resp = requests.post(
-                TTS_ENDPOINT,
+            error = response.json()
+        except ValueError:
+            error = {}
+        raise ServiceError(response.status_code, error, trace)
+    words, sentences = [], []
+    ready = False
+    for line in response.iter_lines():
+        if not line.strip():
+            continue
+        frame = json.loads(line)
+        if not isinstance(frame, dict):
+            raise ValueError("Invalid JSONL frame")
+        event = frame.get("event")
+        if event == "error":
+            raise ServiceError(200, frame, trace)
+        if not ready and event == "ready":
+            ready = True
+            trace["session_id"] = frame.get("session_id")
+        elif not ready:
+            raise ValueError("Expected ready event")
+        elif event == "audio":
+            chunk = base64.b64decode(frame["audio"], validate=True)
+            if not chunk:
+                raise ValueError("Empty audio chunk")
+            audio.write(chunk)
+        elif event == "alignment":
+            sentences.append(frame["text"])
+            words.extend(frame["words"])
+        elif event == "final":
+            if frame.get("is_final") is not True or frame.get("reason") != CLOSED:
+                raise ValueError(f"Unexpected final event: {frame.get('reason')}")
+            if not audio.tell():
+                raise ValueError("No audio received")
+            return dict(
+                words=words,
+                text_words=len(words),
+                sentence_text="".join(sentences),
+                usage=frame.get("usage", {}),
+            )
+        else:
+            raise ValueError(f"Unexpected event: {event}")
+    raise requests.ConnectionError("Stream ended before final")
+
+
+def stream(url, body, api_key, path, trace):
+    for attempt in range(3):
+        trace.clear()
+        trace["request_id"] = str(uuid.uuid4())
+        headers = {"X-Api-Key": api_key, "X-Request-Id": trace["request_id"]}
+        try:
+            with requests.post(
+                url,
                 headers=headers,
                 json=body,
                 stream=True,
-                timeout=60,
-            )
-            log_id = resp.headers.get("X-Tt-Logid", "")
-
-            if not resp.ok:
-                volcano_code = None
-                try:
-                    error_data = resp.json()
-                    volcano_code = str(error_data.get("code", ""))
-                    last_error = f"{volcano_code}: {error_data.get('message', resp.text)}"
-                except Exception:
-                    last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
-
-                if is_retryable(resp.status_code, volcano_code) and attempt < MAX_RETRIES:
-                    delay = RETRY_BACKOFF_BASE * (2 ** attempt)
-                    time.sleep(delay)
-                    continue
-                return {
-                    "audio_data": b"",
-                    "text_words": 0,
-                    "log_id": log_id,
-                    "error": last_error,
-                }
-
-            # Read chunked response
-            audio_chunks: list[bytes] = []
-            text_words = 0
-            words: list[dict[str, Any]] = []
-            sentence_text: str = ""
-            for line in resp.iter_lines():
-                if not line:
-                    continue
-                try:
-                    chunk = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-
-                code = chunk.get("code", -1)
-                if code not in API_SUCCESS_CODES:
-                    volcano_code = str(code)
-                    msg = chunk.get("message", "unknown error")
-                    last_error = f"{volcano_code}: {msg}"
-
-                    if is_retryable(resp.status_code, volcano_code) and attempt < MAX_RETRIES:
-                        delay = RETRY_BACKOFF_BASE * (2 ** attempt)
-                        time.sleep(delay)
-                        break  # break inner loop, retry outer
-                    return {
-                        "audio_data": b"",
-                        "text_words": 0,
-                        "words": [],
-                        "sentence_text": "",
-                        "log_id": log_id,
-                        "error": last_error,
-                    }
-
-                data_b64 = chunk.get("data", "")
-                if data_b64:
-                    try:
-                        audio_chunks.append(base64.b64decode(data_b64))
-                    except Exception:
-                        pass
-
-                sentence = chunk.get("sentence")
-                if isinstance(sentence, dict):
-                    sentence_text = sentence.get("text", sentence_text) or sentence_text
-                    sw = sentence.get("words")
-                    if isinstance(sw, list) and sw:
-                        # Server may send words split across chunks; dedupe by (word, startTime, endTime)
-                        seen: set[tuple[str, float, float]] = set()
-                        merged: list[dict[str, Any]] = []
-                        for w in words + sw:
-                            key = (str(w.get("word", "")), float(w.get("startTime", 0.0)), float(w.get("endTime", 0.0)))
-                            if key in seen:
-                                continue
-                            seen.add(key)
-                            merged.append(w)
-                        words = merged
-
-                usage = chunk.get("usage", {})
-                if isinstance(usage, dict):
-                    text_words = usage.get("text_words", text_words)
-
-            if last_error and attempt < MAX_RETRIES:
-                continue
-
-            return {
-                "audio_data": b"".join(audio_chunks),
-                "text_words": text_words,
-                "words": words,
-                "sentence_text": sentence_text,
-                "log_id": log_id,
-                "error": last_error if last_error else None,
-            }
-
-        except requests.RequestException as e:
-            last_error = f"Request error: {e}"
-            if attempt < MAX_RETRIES:
-                delay = RETRY_BACKOFF_BASE * (2 ** attempt)
-                time.sleep(delay)
-                continue
-            return {
-                "audio_data": b"",
-                "text_words": 0,
-                "words": [],
-                "sentence_text": "",
-                "log_id": log_id,
-                "error": last_error,
-            }
-
-    return {
-        "audio_data": b"",
-        "text_words": 0,
-        "words": [],
-        "sentence_text": "",
-        "log_id": log_id,
-        "error": last_error or "Max retries exceeded",
-    }
+                allow_redirects=False,
+                timeout=(10, 120),
+            ) as response:
+                trace["log_id"] = response.headers.get("X-Tt-Logid", "")
+                with path.open("wb") as audio:
+                    return read_events(response, audio, trace)
+        except (ServiceError, requests.RequestException) as error:
+            if attempt == 2 or (isinstance(error, ServiceError) and not error.retry):
+                raise
+            time.sleep(2**attempt)
 
 
-# ── Single synthesis ───────────────────────────────────────────────────────
-
-def synthesize_one(
-    text: str,
-    output_dir: Path,
-    *,
-    api_key: str,
-    speaker: str = DEFAULT_SPEAKER,
-    **kwargs: Any,
-) -> dict[str, Any]:
-    """Synthesize one sentence, save audio + metadata, return result dict."""
-    result = synthesize(text, api_key=api_key, speaker=speaker, **kwargs)
-
-    timestamp = now_iso()
-    # Use a simple counter embedded in the function's closure-like state
-    seq = synthesize_one._seq if hasattr(synthesize_one, "_seq") else 0
-    synthesize_one._seq = seq + 1  # type: ignore[attr-defined]
-
-    filename = f"tts_{timestamp}_{seq:03d}"
-    audio_path = output_dir / f"{filename}.{kwargs.get('fmt', DEFAULT_FORMAT)}"
-    meta_path = output_dir / f"{filename}.meta.json"
-
-    error = result.get("error")
-    duration_ms = 0
-
-    if not error and result["audio_data"]:
-        ensure_dir(output_dir)
-        audio_path.write_bytes(result["audio_data"])
-        duration_ms = get_mp3_duration_ms(audio_path)
-
-    meta: dict[str, Any] = {
-        "text": text,
-        "speaker": speaker,
-        "format": kwargs.get("fmt", DEFAULT_FORMAT),
-        "sample_rate": kwargs.get("sample_rate", DEFAULT_SAMPLE_RATE),
-        "text_words": result["text_words"],
-        "log_id": result["log_id"],
-        "duration_ms": duration_ms,
-        "error": error,
-    }
-    if result.get("words"):
-        meta["words"] = result["words"]
-    if result.get("sentence_text"):
-        meta["sentence_text"] = result["sentence_text"]
-
-    if not error and result["audio_data"]:
-        ensure_dir(output_dir)
-        meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-
-    return {
-        "audio_file": str(audio_path) if not error else None,
-        "duration_ms": duration_ms,
-        "text": text,
-        "speaker": speaker,
-        "format": kwargs.get("fmt", DEFAULT_FORMAT),
-        "sample_rate": kwargs.get("sample_rate", DEFAULT_SAMPLE_RATE),
-        "text_words": result["text_words"],
-        "log_id": result["log_id"],
-        "words": result.get("words", []),
-        "sentence_text": result.get("sentence_text", ""),
-        "error": error,
-    }
+def duration_ms(path, fmt, rate):
+    if fmt == "pcm":
+        return round(path.stat().st_size * 1000 / (2 * rate))
+    reader = MP3 if fmt == "mp3" else OggOpus
+    return round(reader(path).info.length * 1000)
 
 
-# ── Batch synthesis ────────────────────────────────────────────────────────
-
-def synthesize_batch(
-    items: list[dict[str, Any]],
-    output_dir: Path,
-    *,
-    api_key: str,
-    concurrency: int = DEFAULT_CONCURRENCY,
-    base_kwargs: dict[str, Any],
-) -> dict[str, Any]:
-    """Synthesize multiple sentences concurrently."""
-    results: list[Optional[dict[str, Any]]] = [None] * len(items)
-
-    def task(idx: int, item: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        text = item.get("text", "")
-        if not text:
-            return idx, {"audio_file": None, "duration_ms": 0, "text": "", "error": "Empty text"}
-
-        kwargs = {**base_kwargs}
-        kwargs["speaker"] = item.get("speaker", base_kwargs.get("speaker", DEFAULT_SPEAKER))
-        # Simple scalar overrides (key in item → kwarg name passed to synthesize())
-        scalar_map = {
-            "speech_rate": "speech_rate",
-            "volume": "loudness_rate",
-            "pitch": "pitch",
-            "model": "model",
-            "language": "language",
-            "format": "fmt",
-            "sample_rate": "sample_rate",
-            "ssml": "ssml",
-            "silence_duration": "silence_duration",
-            "watermark": "watermark",
-            "subtitle": "enable_subtitle",
-            "strip_markdown": "disable_markdown_filter",
-            "strip_emoji": "disable_emoji_filter",
-            "latex": "enable_latex",
-            "latex_parser": "latex_parser",
-        }
-        for item_key, kwarg_key in scalar_map.items():
-            if item_key in item:
-                kwargs[kwarg_key] = item[item_key]
-        # context can come either as a string (single instruction) or list of strings
-        if "context" in item:
-            ctx = item["context"]
-            kwargs["context_texts"] = [ctx] if isinstance(ctx, str) else list(ctx)
-        elif "context_texts" in item:
-            ctx = item["context_texts"]
-            kwargs["context_texts"] = [ctx] if isinstance(ctx, str) else list(ctx)
-
-        return idx, synthesize_one(text, output_dir, api_key=api_key, **kwargs)
-
-    with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        futures = {executor.submit(task, i, item): i for i, item in enumerate(items)}
-        for future in as_completed(futures):
-            idx, result = future.result()
-            results[idx] = result
-
-    valid = [r for r in results if r is not None]
-    return {
-        "results": valid,
-        "total_duration_ms": sum(r.get("duration_ms", 0) for r in valid),
-        "success_count": sum(1 for r in valid if not r.get("error")),
-        "fail_count": sum(1 for r in valid if r.get("error")),
-    }
-
-
-# ── List speakers (local table) ────────────────────────────────────────────
-
-def query_speakers(speakers: list[dict], *, filters: dict | None = None, sort_by: str | None = None) -> list[dict]:
-    """Filter/sort the local speakers.json catalog. lang contains-matches languages[]."""
-    result = list(speakers)
-    if filters:
-        for k, v in filters.items():
-            if k == "lang":
-                result = [s for s in result if v in s.get("languages", [])]
-            else:
-                result = [s for s in result if s.get(k) == v]
-    if sort_by == "heat":
-        result = sorted(result, key=lambda s: -s.get("heat", 0))
-    return result
-
-
-def _list_speakers(args) -> None:
-    if not SPEAKERS_JSON.exists():
-        die(f"speakers.json not found: {SPEAKERS_JSON}")
-    speakers = json.loads(SPEAKERS_JSON.read_text(encoding="utf-8"))
-    filters = {}
-    if args.filter:
-        for f in args.filter:
-            k, _, v = f.partition("=")
-            filters[k] = v
-    result = query_speakers(speakers, filters=filters or None, sort_by=args.sort)
-    out = [
-        {
-            "name": s["name"],
-            "voice_type": s["voice_type"],
-            "type": s["type"],
-            "gender": s.get("gender", ""),
-            "scene": s.get("scene", ""),
-            "description": s.get("description", "")[:40],
-            "heat": s.get("heat", 0),
-        }
-        for s in result
-    ]
-    print(json.dumps({"total": len(out), "speakers": out}, ensure_ascii=False, indent=2))
-
-
-# ── CLI ────────────────────────────────────────────────────────────────────
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        prog="volcengine-tts",
-        description="Volcengine Doubao TTS (seed-tts-2.0) — text to speech",
-    )
-
-    # Mode: single text or batch
-    parser.add_argument(
-        "text",
-        nargs="?",
-        help="Text to synthesize (single mode)",
-    )
-    parser.add_argument(
-        "--batch", "-b",
-        help="Batch mode: JSON array of {\"text\": \"...\", \"speaker\": \"...\", ...}",
-    )
-
-    # Output
-    parser.add_argument(
-        "--output-dir", "-o",
-        default="./tts-output/",
-        help="Output directory (default: ./tts-output/)",
-    )
-    parser.add_argument(
-        "--speaker", "-s",
-        default=DEFAULT_SPEAKER,
-        help=f"Speaker/voice ID (default: {DEFAULT_SPEAKER})",
-    )
-
-    # Audio params
-    parser.add_argument("--format", default=DEFAULT_FORMAT, choices=["mp3", "pcm", "ogg_opus", "wav"])
-    parser.add_argument("--sample-rate", type=int, default=DEFAULT_SAMPLE_RATE)
-    parser.add_argument("--speech-rate", type=int, default=0, help="Speed [-50, 100], 100=2x")
-    parser.add_argument("--volume", type=int, default=0, help="Volume [-50, 100], 100=2x")
-    parser.add_argument("--pitch", type=int, default=0, help="Pitch [-12, 12] semitones")
-    parser.add_argument(
-        "--model",
-        default=None,
-        help=(
-            "Model variant to pass to the API. Omit by default (server picks). "
-            "Mainly useful for cloned (ICL) voices, e.g. 'seed-tts-2.0-standard'. "
-            "Official seed-tts-2.0 voices support --context without setting this."
-        ),
-    )
-    parser.add_argument("--ssml", action="store_true", help="Parse text as SSML")
-    parser.add_argument("--context", help="Voice instruction, e.g. '用温柔的语气说话'")
-    parser.add_argument("--language", help="Explicit language: zh-cn, en, ja, es-mx, id, pt-br, ko")
-    parser.add_argument("--silence-duration", type=int, default=0, help="Trailing silence ms [0, 30000]")
-    parser.add_argument("--watermark", action="store_true", help="Add AIGC audio watermark")
-    parser.add_argument("--no-subtitle", dest="subtitle", action="store_false", help="Disable word-level timestamps (saves ~600ms tail latency for latency-sensitive / realtime use cases)")
-    parser.add_argument("--strip-markdown", action="store_true", help="Remove markdown syntax before TTS")
-    parser.add_argument("--strip-emoji", action="store_true", help="Remove emoji characters before TTS")
-    parser.add_argument("--latex", action="store_true", help="Enable LaTeX formula reading; auto-enables markdown filtering")
-    parser.add_argument("--latex-parser", choices=["v2"], help="Stronger LaTeX parser for math/education narration; auto-enables --latex and --strip-markdown")
-
-    # Batch
-    parser.add_argument("--concurrency", "-c", type=int, default=DEFAULT_CONCURRENCY, help=f"Max parallel requests (default: {DEFAULT_CONCURRENCY})")
-
-    # Info
-    parser.add_argument("--list-speakers", action="store_true", help="list speakers from local table (no API call)")
-    parser.add_argument("--filter", action="append", help="filter: scene=教学场景 / type=bigtts / lang=ja")
-    parser.add_argument("--sort", choices=["heat"], help="sort by field")
-
-    args = parser.parse_args()
-
-    # --list-speakers mode (local table; does not need VOLC_SPEECH_API_KEY)
-    if args.list_speakers:
-        _list_speakers(args)
-        return
-
-    # Validate mode
-    if args.batch:
+def synthesize(item, defaults, directory, key):
+    trace = {}
+    try:
+        if not isinstance(item, dict):
+            raise ValueError("Each batch entry must be an object")
+        overrides = item.copy()
+        for alias, field in (("voice_id", "speaker"), ("language_code", "language")):
+            if alias in overrides:
+                if field in overrides:
+                    raise ValueError(f"Choose one of {field} and {alias}")
+                overrides[field] = overrides.pop(alias)
+        options = Options.model_validate(defaults | overrides)
+        voice, body = options.build()
+        url = f"{BASE}/{quote(voice, safe='')}/streaming"
+        if key is None:
+            return {"url": url, "body": body, "error": None}
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"tts_{uuid.uuid4().hex}.{options.format}"
+        part = path.with_suffix(".part")
+        sidecar = path.with_suffix(".meta.json")
         try:
-            items = json.loads(args.batch)
-        except json.JSONDecodeError as e:
-            die(f"Invalid --batch JSON: {e}")
-        if not isinstance(items, list) or len(items) == 0:
-            die("--batch must be a non-empty JSON array")
-    elif args.text:
-        items = [{"text": args.text}]
-    else:
-        die("Either provide text as positional argument, use --batch '[...]', or --list-speakers")
-
-    api_key = load_api_key()
-    output_dir = Path(args.output_dir)
-
-    base_kwargs: dict[str, Any] = {
-        "speaker": args.speaker,
-        "fmt": args.format,
-        "sample_rate": args.sample_rate,
-        "speech_rate": args.speech_rate,
-        "loudness_rate": args.volume,
-        "pitch": args.pitch,
-        "model": args.model,
-        "ssml": args.ssml,
-        "context_texts": [args.context] if args.context else None,
-        "language": args.language,
-        "silence_duration": args.silence_duration,
-        "watermark": args.watermark,
-        "enable_subtitle": args.subtitle,
-        "disable_markdown_filter": args.strip_markdown,
-        "disable_emoji_filter": args.strip_emoji,
-        "enable_latex": args.latex,
-        "latex_parser": args.latex_parser,
-    }
-
-    if args.batch:
-        result = synthesize_batch(
-            items,
-            output_dir,
-            api_key=api_key,
-            concurrency=args.concurrency,
-            base_kwargs=base_kwargs,
+            result = stream(url, body, key, part, trace)
+            output = body["output_format"]
+            meta = dict(
+                audio_file=str(path),
+                text=options.text,
+                speaker=voice,
+                voice_id=voice,
+                model_id=MODEL,
+                language_code=options.language,
+                subtitle=body["enable_subtitle"],
+                duration_ms=duration_ms(part, options.format, output["sample_rate"]),
+                **output,
+                **result,
+                **trace,
+                error=None,
+            )
+            if meta["subtitle"] and not meta["words"]:
+                meta["warning"] = (
+                    "No alignment returned. Check language and subtitle support."
+                )
+            sidecar.write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            part.replace(path)
+            return meta
+        finally:
+            part.unlink(missing_ok=True)
+            if not path.exists():
+                sidecar.unlink(missing_ok=True)
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        OSError,
+        MutagenError,
+        ServiceError,
+    ) as error:
+        message = str(error)
+        if key:
+            message = message.replace(key, "[redacted]")
+        return dict(
+            audio_file=None,
+            duration_ms=None,
+            error=message,
+            text=item.get("text") if isinstance(item, dict) else None,
+            **trace,
         )
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-    else:
-        # Single mode: items has exactly one entry
-        item = items[0]
-        kwargs = {**base_kwargs}
-        kwargs["speaker"] = item.get("speaker", base_kwargs["speaker"])
-        result = synthesize_one(item["text"], output_dir, api_key=api_key, **kwargs)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
 
-        if result.get("error"):
-            sys.exit(1)
+
+def cli():
+    parser = argparse.ArgumentParser(
+        description=__doc__, argument_default=argparse.SUPPRESS
+    )
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("text", nargs="?")
+    mode.add_argument(
+        "-b", "--batch", help="JSON array of objects with text and option overrides"
+    )
+    mode.add_argument("--list-speakers", action="store_true")
+    mode.add_argument("--list-languages", action="store_true")
+    mode.add_argument("--list-tags", action="store_true")
+    parser.add_argument(
+        "--filter",
+        action="append",
+        help="scene=教学场景, native=英语, accent=美式, gender=女",
+    )
+    parser.add_argument("-o", "--output-dir", type=Path, default=Path("tts-output"))
+    parser.add_argument("-c", "--concurrency", type=int, default=3)
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Validate and print URL and body offline"
+    )
+    parser.add_argument(
+        "-s",
+        "--speaker",
+        "--voice-id",
+        help="3.0 preset name or voice ID (default Vivi)",
+    )
+    parser.add_argument(
+        "--custom-voice", action="store_true", help="Use a registered 3.0 ID"
+    )
+    parser.add_argument(
+        "--language", "--language-code", help="auto, zh, en, zh-CN-x-sichuan, ..."
+    )
+    parser.add_argument("--format", choices=["mp3", "pcm", "ogg_opus"])
+    parser.add_argument("--sample-rate", type=int)
+    parser.add_argument("--bit-rate", type=int)
+    parser.add_argument("--speed", type=float, help="Multiplier 0.5 to 2")
+    parser.add_argument("--volume", type=float, help="Multiplier 0.5 to 2")
+    parser.add_argument("--pitch", type=int, help="Integer from -12 to 12")
+    parser.add_argument(
+        "--instruction",
+        dest="instructions",
+        action="append",
+        help="Repeatable direction",
+    )
+    parser.add_argument(
+        "--tone", action="append", help="Repeatable pronunciation rule source/target"
+    )
+    parser.add_argument("--session-id", help="Serial paragraph or dialogue context")
+    parser.add_argument(
+        "--silence-duration", type=int, help="Trailing silence in ms, 0 to 30000"
+    )
+    for option in ("fidelity-boost", "inline-tag", "subtitle", "text-normalization"):
+        parser.add_argument("--" + option, action=argparse.BooleanOptionalAction)
+    for option in ("dialect-boost", "similarity-boost", "watermark", "ssml"):
+        parser.add_argument("--" + option, action="store_true")
+    parser.add_argument(
+        "--markdown-filter",
+        "--latex",
+        action="store_true",
+        help="Markdown and formula processing",
+    )
+    return vars(parser.parse_args())
+
+
+def run(args):
+    filters = args.pop("filter", [])
+    if args.pop("list_speakers", False):
+        return query_speakers(filters)
+    if filters:
+        raise ValueError("--filter requires --list-speakers")
+    if args.pop("list_languages", False):
+        return LANGUAGES
+    if args.pop("list_tags", False):
+        return TAGS["fidelity" if args.get("fidelity_boost", True) else "standard"]
+    directory = args.pop("output_dir")
+    concurrency = args.pop("concurrency")
+    if concurrency < 1:
+        raise ValueError("Concurrency must be positive")
+    dry_run = args.pop("dry_run", False)
+    batch = args.pop("batch", None)
+    items = json.loads(batch) if batch is not None else [{}]
+    if not isinstance(items, list) or not items:
+        raise ValueError("Expected a nonempty JSON array")
+    key = None if dry_run else load_api_key()
+    # Requests sharing server context must arrive in script order.
+    if args.get("session_id") or any(
+        isinstance(i, dict) and i.get("session_id") for i in items
+    ):
+        concurrency = 1
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        results = list(
+            pool.map(lambda item: synthesize(item, args, directory, key), items)
+        )
+    if batch is None:
+        return results[0]
+    failed = sum(r["error"] is not None for r in results)
+    return dict(
+        results=results,
+        total_duration_ms=sum(r.get("duration_ms") or 0 for r in results),
+        success_count=len(items) - failed,
+        fail_count=failed,
+    )
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        result = run(cli())
+    except (ValueError, OSError) as exc:
+        result = {"error": str(exc)}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    sys.exit(1 if result.get("error") or result.get("fail_count") else 0)
