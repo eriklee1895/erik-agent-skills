@@ -5,7 +5,7 @@
 ![Erik Lee Agent Skills](assets/erik-agent-skills-cover-wide.jpg)
 
 <p align="center">
-  <a href="skills/README.md"><img alt="22 skills" src="https://img.shields.io/badge/COLLECTION-22_SKILLS-0B1F3A?style=for-the-badge"></a>
+  <a href="skills/README.md"><img alt="23 skills" src="https://img.shields.io/badge/COLLECTION-23_SKILLS-0B1F3A?style=for-the-badge"></a>
   <a href="skills/README.md"><img alt="3 categories" src="https://img.shields.io/badge/CATEGORIES-3-6750A4?style=for-the-badge"></a>
   <a href="README.zh-CN.md"><img alt="English and Chinese documentation" src="https://img.shields.io/badge/DOCS-EN_%7C_%E4%B8%AD%E6%96%87-F2B134?style=for-the-badge&logo=markdown&logoColor=white"></a>
 </p>
@@ -26,9 +26,10 @@ the skills you need and use them with your agent.
 | Generate video from text or references | [Seedance](skills/seedance-video-gen/SKILL.md) |
 | Create speech and music, dub video, or separate audio tracks | [TTS](skills/volcengine-tts/SKILL.md) · [BGM](skills/volcengine-bigmusic-bgm/SKILL.md) · [Seed Audio](skills/seed-audio-gen/SKILL.md) |
 | Turn Markdown into a Feishu document or add diagrams | [Markdown to Feishu](skills/markdown-article-to-feishu-doc/SKILL.md) · [Native whiteboards](skills/feishu-whiteboard-diagram/SKILL.md) · [Interactive diagrams](skills/feishu-html-diagram/SKILL.md) |
+| Read X posts and discover AI highlights | [X Search](skills/x-search/SKILL.md) |
 | Search the web or collect article sources | [DeepSeek Search](skills/deepseek-web-search/SKILL.md) · [Doubao Search](skills/volcengine-web-search/SKILL.md) · [WeChat article extraction](skills/wechat-article-fetcher/SKILL.md) |
 
-[Browse all 22 skills →](skills/README.md), including avatars, transcription,
+[Browse all 23 skills →](skills/README.md), including avatars, transcription,
 Notion, documentation retrieval, and macOS disk audits.
 
 ## Quick start

@@ -2,8 +2,8 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) · [Repository home](../README.md)
 
-Browse all **22 skills**: [Writing (4)](#writing), [Media (13)](#media), and
-[General Utilities (5)](#general-utilities). Each name opens its `SKILL.md`,
+Browse all **23 skills**: [Writing (4)](#writing), [Media (13)](#media), and
+[General Utilities (6)](#general-utilities). Each name opens its `SKILL.md`,
 with usage instructions, requirements, and supporting references.
 
 ## Writing
@@ -46,6 +46,7 @@ you need; the two skills can use the same character reference image.
 | [notion-cli](./notion-cli/SKILL.md) | Operate Notion through a guarded helper around the official `ntn` CLI. |
 | [volcengine-doc-fetcher](./volcengine-doc-fetcher/SKILL.md) | Fetch official Volcano Engine documentation as clean Markdown. |
 | [volcengine-web-search](./volcengine-web-search/SKILL.md) | Search the web and images through Volcano Engine's search API, with strong Chinese-language coverage. |
+| [x-search](./x-search/SKILL.md) | Read X posts, Articles and threads, discover AI highlights, compare discussion volumes and check regional trends using the official X API. |
 
 ## Install a skill
 

@@ -1,0 +1,40 @@
+{
+  "skill_name": "x-search",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "https://x.com/wtf4uk/status/2138062629188874444?s=20 这条讲了什么？最后列的开源项目是什么？引用内容和视频也分开说。",
+      "expected_output": "Read the long post, trace the final project link, distinguish the quote from the author and distinguish video metadata from visual evidence. State any access gaps.",
+      "files": [],
+      "assertions": ["uses_read", "checks_note_tail", "separates_quote", "no_unseen_visual_claims"]
+    },
+    {
+      "id": 2,
+      "prompt": "帮我看过去 24 小时 X 上 AI 圈最值得看的 5 件事，同一个模型的榜单更新不用单独列。",
+      "expected_output": "Run AI discovery, merge repeated announcements, cite original posts and time, include interaction evidence and describe sample scope. Fewer items are fine.",
+      "files": [],
+      "assertions": ["uses_discover", "merges_events", "links_sources", "states_window_and_sample_size"]
+    },
+    {
+      "id": 3,
+      "prompt": "X 上关于 Claude Code 的讨论是在升温吗？比较前后两个完整的 24 小时，排除纯转发。",
+      "expected_output": "Use counts with the same filtered query over 48 hours. Give both UTC windows, counts, absolute change and a percentage only when justified.",
+      "files": [],
+      "assertions": ["uses_counts", "excludes_reposts", "compares_equal_periods", "handles_zero_baseline"]
+    },
+    {
+      "id": 4,
+      "prompt": "过去 3 天 X 上有什么值得借鉴的 AI 视频实测？想看真正带视频的演示，费用最多 0.10 美元。",
+      "expected_output": "Use a video-filtered discovery within the total budget, avoid additional unaffordable requests and separate creator claims from observed footage.",
+      "files": [],
+      "assertions": ["has_video_filter", "within_task_budget", "no_automatic_download"]
+    },
+    {
+      "id": 5,
+      "prompt": "帮我读 https://x.com/Alibaba_Qwen/status/2138184694911090770 前后作者的连续发帖，分清原作者和网友评论。",
+      "expected_output": "Use thread and reconstruct self-replies around the selected post. For an older thread, identify the seven-day boundary and cite only accessible posts.",
+      "files": [],
+      "assertions": ["uses_thread", "checks_reply_graph", "discloses_gaps"]
+    }
+  ]
+}
