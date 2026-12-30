@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) · [仓库首页](../README.zh-CN.md)
 
-这里列出全部 **22 个 skills**：[写作（4）](#写作)、[媒体（13）](#媒体)、[通用工具（5）](#通用工具)。
+这里列出全部 **23 个 skills**：[写作（4）](#写作)、[媒体（13）](#媒体)、[通用工具（6）](#通用工具)。
 点击名称即可打开对应的 `SKILL.md`，查看使用方法、环境要求和参考资料。
 
 ## 写作
@@ -44,6 +44,7 @@
 | [notion-cli](./notion-cli/SKILL.md) | 通过对官方 `ntn` CLI 的安全封装操作 Notion。 |
 | [volcengine-doc-fetcher](./volcengine-doc-fetcher/SKILL.md) | 将火山引擎官方文档抓取为干净的 Markdown。 |
 | [volcengine-web-search](./volcengine-web-search/SKILL.md) | 通过火山引擎搜索 API 搜索网页和图片，重点覆盖中文内容。 |
+| [x-search](./x-search/SKILL.md) | 通过 X 官方 API 读取推文、长文和讨论串，检索 AI 热门信息，比较讨论量并查看地区趋势。 |
 
 ## 安装单个 skill
 
