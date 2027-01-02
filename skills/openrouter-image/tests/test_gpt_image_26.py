@@ -44,11 +44,11 @@ class GPTImage26Tests(OfflineTests):
                         self.request(model_name=model, complexity=value)
         self.api.assert_not_called()
 
-    def test_static_format_controls_reject_gif_svg_and_transparent_jpeg(self):
-        for output_format in ('png', 'jpeg', 'webp'):
+    def test_format_controls_reject_svg_and_transparent_jpeg(self):
+        for output_format in ('png', 'jpeg', 'webp', 'gif'):
             self.assertEqual(self.request(output_format=output_format)['output_format'],
                              output_format)
-        for output_format in ('gif', 'svg', 'jpg', 'PNG', 1, [], {}):
+        for output_format in ('svg', 'jpg', 'PNG', 1, [], {}):
             with self.subTest(output_format=output_format):
                 with self.assertRaisesRegex(SystemExit, 'output_format'):
                     self.request(output_format=output_format)
@@ -70,10 +70,13 @@ class GPTImage26Tests(OfflineTests):
                 'output_compression'], 0)
 
     def test_cli_and_batch_preserve_format_and_complexity(self):
+        ref = self.root / 'source.png'
+        ref.write_bytes(PNG_BYTES)
         for command in ('generate', 'edit'):
             with self.subTest(command=command):
                 preview = json.loads(self.run_cli(
                     command, '--model', 'flare', '--prompt', 'A fox',
+                    *(['--image', str(ref)] if command == 'edit' else []),
                     '--complexity', 'low', '--output-format', 'webp',
                     '--out', str(self.out / 'fox.png'), '--dry-run'))
                 self.assertEqual(preview['request']['output_format'], 'webp')
@@ -85,8 +88,8 @@ class GPTImage26Tests(OfflineTests):
         self.assertEqual(bodies[0]['provider'], {
             'options': {'openai': {'complexity': 'medium'}}})
 
-    def test_batch_animation_controls_fail_before_any_generation(self):
-        for fields in ({'output_format': 'gif'}, {'output_format': 'svg'},
+    def test_invalid_batch_animation_controls_fail_before_any_generation(self):
+        for fields in ({'output_format': 'gif', 'frame_count': 65}, {'output_format': 'svg'},
                        {'frame_count': 4}, {'frame_duration_ms': 100}):
             with self.subTest(fields=fields):
                 self.write_jobs([{'prompt': 'Valid'}, {'prompt': 'Animated', **fields}])

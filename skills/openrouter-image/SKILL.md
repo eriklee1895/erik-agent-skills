@@ -1,218 +1,299 @@
 ---
 name: openrouter-image
-description: "Use when generating or editing raster images through OpenRouter with GPT Image 2.6 Sunburst/Flare, Nano Banana 2.1, Grok Imagine Image 2.0, or MAI-Image-2.6: photos, posters, text-heavy layouts, product shots, illustrations, reference composites, variants, or JSONL batches. Also use to check whether OpenRouter exposes a requested GPT Image 2.6 GIF or SVG feature. Excludes code-native diagrams and deterministic layout."
+description: "Generate or edit images via OpenRouter with GPT Image 2.6 Sunburst and Flare, Nano Banana 3, Meta Muse Image 2, Grok Imagine Image 2.0 or MAI Image 2.6. Use for posters, product shots, illustrations, reference composites, transparent assets, multi-turn edits, version rollback, alpha checks, GPT GIFs and annotated edits, multi-output drafts, JSONL batches and checking OpenRouter image capabilities. Excludes code-native diagrams and deterministic layout."
 ---
 
-# openrouter-image
+# OpenRouter Image
 
-Generate and edit images through OpenRouter's unified image API, using five
-curated models:
+Use OpenRouter's dedicated `POST /api/v1/images` route for generation and
+reference-guided editing. The CLI saves the returned bytes, actual output
+paths, request settings and reported cost. It makes one attempt per job.
 
-| Alias | Model | Use for |
+## Choose a model
+
+Honor an explicit model and version. When the requested controls conflict,
+explain the limitation and offer a compatible approach before switching.
+For ordinary work without a preference or special constraints, start with
+`sunburst`. Choose directly from the brief. A draft pass is optional.
+
+| Alias | OpenRouter ID | Choose for |
 |---|---|---|
-| `sunburst` | openai/gpt-image-2.6-sunburst | GPT detail tier; text/layout, reference edits, variants, transparency |
-| `flare` | openai/gpt-image-2.6-flare | GPT speed tier; drafts, variants, transparency |
-| `banana` | google/gemini-nano-banana-2.1 | ultra-wide/tall, large canvases, routine reference edits, 1K–4K |
-| `grok` | x-ai/grok-imagine-image-2.0 | subject-led generation, local edits and reframing; separate resolution/quality controls, 3 refs |
-| `mai` | microsoft/mai-image-2.6 | combine composition, subject, product and style references; iterative edits, up to 5 refs |
+| `sunburst` | `openai/gpt-image-2.6-sunburst` | Detailed posters, exact copy, complex edits, transparent assets |
+| `flare` | `openai/gpt-image-2.6-flare` | Fast iterations, annotated edits, GIF loops |
+| `banana` | `google/gemini-nano-banana-3` | Extreme ratios, large canvases, reference composites, alpha |
+| `muse` | `meta/muse-image-2` | Several alternatives to a brief, small drafts, series and edits |
+| `grok` | `x-ai/grok-imagine-image-2.0` | Subject-led scenes, targeted changes and reframing |
+| `mai` | `microsoft/mai-image-2.6` | Compositions combining subject, product, scene and style sources |
 
-OpenRouter's GPT 2.6 endpoints currently expose **PNG, JPEG, and WebP stills**.
-Their model descriptions mention native animated GIF, SVG, and markup editing,
-but the definitive endpoint descriptors do not expose those controls. A live
-GIF request returned HTTP 400 on 2026-11-05. For native GIF/SVG requirements,
-explain this route limitation and use a supported native API only when the
-user's requested access path allows it. Do not replace a GIF request with a
-static image or claim that prompted motion creates an animation.
+Full IDs are accepted. For legacy jobs, pin `banana-2.1`, `sunburst-2.5`
+or `flare-2.5`. Banana 2.1 supports up to 4K without background control.
+GPT 2.5 accepts stills without complexity or markup. Keep historical runs on
+their original IDs. See [model routing](references/model-routing.md) for
+conflicting requirements, version pins and comparison methods.
 
-Use the table for routine selection. Read only the references relevant to the job:
+## Start a job
 
-- [references/model-routing.md](references/model-routing.md) — when comparing
-  precision, speed, format, or cost tradeoffs.
-- [references/sunburst-flare-prompting.md](references/sunburst-flare-prompting.md)
-  — GPT text/layout, reference edits, variants, and transparent assets.
-- [references/banana-prompting.md](references/banana-prompting.md) — Banana
-  text/layout, reference roles, follow-up edits, extreme ratios, and API limits.
-- [references/grok-prompting.md](references/grok-prompting.md) — Grok subject,
-  material and light descriptions, targeted edits, reframing, and API controls.
-- [references/mai-prompting.md](references/mai-prompting.md) — MAI multi-reference
-  roles, composition authority, iterative edits, and access-path limits.
-- [references/batch.md](references/batch.md) — JSONL preflight, output collisions,
-  failure summaries, and controlled retries; read before running a batch.
+1. Use `generate` for a new image, `edit` with repeated `--image` arguments
+   for a change or composite, and `batch` for a list of distinct jobs.
+   Use `--session DIR` in place of `--out` for related edits, history and branches.
+2. Identify the required aspect, output type, number of alternatives and
+   references. Check the table below before writing the prompt.
+3. For demanding tasks, consult the relevant model guide. Specify subject,
+   composition, lighting, material, exact copy and the details to preserve.
+4. Inspect the normalized request with `--dry-run`. It performs local
+   validation without network access, charges or output writes. If asked
+   only to estimate or validate, stop there.
+5. For requested generation, remove `--dry-run` and run once. Review the
+   returned files and metadata before reporting success or starting an edit.
 
-For demanding copy, composites, or edits, read the chosen model's guide before
-briefing it. These guides are self-contained.
+Run from the skill directory with Python 3.12+. Transparent requests, sessions
+and local inspection require Pillow. Use `uv run scripts/openrouter_image.py`
+in place of `python3 scripts/openrouter_image.py` to load the declared dependency.
+Other standalone requests still use the standard library. Elsewhere use the
+full script path. Input paths resolve from the
+working directory. Supply `OPENROUTER_API_KEY` in the environment or a
+`.env` file in the working directory or its ancestors. Keep keys private.
+Previews and metadata can include embedded source images.
 
-## Workflow
+## Parameter reference
 
-1. Classify the request: new image (`generate`), edit/composite existing images
-   (`edit`), or many jobs from a file (`batch`).
-2. Honor a specified model. Otherwise route by required controls: variants or
-   transparency → sunburst/flare; extreme ratios or 4K → banana; Grok generation
-   or reframing with separate detail controls → grok; MAI reference composition
-   or iterative edits → mai. For ordinary work without a model preference or
-   format constraint, use the default sunburst. These are capability-based
-   starting points; compare outputs for the actual brief when quality decides.
-3. Use the parameters that match the model's declaration (the CLI rejects
-   mismatches): GPT models take `--quality` + `--n` + `--background`; banana
-   takes `--resolution` with n=1; grok supports independent `--resolution` and
-   `--quality` controls with n=1; mai has no detail control, n=1. The model guides
-   specify defaults and omissions. GPT models also take `--complexity`
-   (`low/medium/high`, planning before rendering) and GPT models expose
-   `--output-format png/jpeg/webp`. Compression requires explicit JPEG/WebP;
-   transparent backgrounds require PNG/WebP.
-4. For complex requests, run `--dry-run` first and inspect the exact JSON body.
-5. Run the script with `python3` (standard library only, no install needed).
-6. Inspect the saved image and its sibling `.json` metadata: exact copy, counts,
-   preserved details, returned dimensions, and actual `usage.cost`. Use the
-   recorded output paths; the saved suffix follows the returned image bytes.
-   `response.images[].media_type` preserves the server's format label when
-   supplied, while byte detection determines the saved extension.
+The limits are per request. `--n` counts output files. A reference is one
+local PNG, JPEG or WebP passed via `--image`. Leave unused controls out.
 
-For a cost-sensitive request, check current OpenRouter rates and the relevant
-reference/detail settings before estimating spend. Use actual `usage.cost` for
-completed calls; no alias is selected as a permanently cheapest option. Dry-run
-validates request structure and does not estimate charges.
+| Control | Sunburst / Flare | Banana 3 | Muse 2 | Grok 2.0 | MAI 2.6 |
+|---|---|---|---|---|---|
+| References | 0–16 | 0–14 | 0–10 | 0–5 | 0–5 |
+| Outputs | 1–10 | 1 | 1–10 | 1–10 | 1 |
+| `--quality` | auto, low, medium, high, xhigh, max | — | — | low, medium, auto | — |
+| `--resolution` | — | 1K, 2K, 4K, 8K | 512, 768, 1K, 1.5K, 2K, 2.5K, 3.5K, 4K | 1K, 2K | — |
+| `--size` pixels | Yes | — | Yes | — | Yes |
+| `--output-format` | png, jpeg, webp, gif | Provider | png, jpeg, webp | Provider | Provider |
+| Transparent background | PNG or WebP | Yes | — | — | — |
+| `--aspect auto` | Yes | — | — | Yes | Yes |
 
-Ratio/resolution are best effort. Accept provider dimensions; this CLI does
-not crop, resize, or regenerate on a pixel mismatch. Apply exact sizing only
-when the user requires it. Examples run from the skill directory; elsewhere
-use the script's full path. Input paths resolve from the working directory.
+**Shape and pixels.** Default aspect is 1:1. Use `--aspect 3:4` or another
+supported ratio. Add a case-sensitive resolution tier when supported.
+Banana defaults to 1K. Muse and Grok omit resolution unless supplied.
+Use `--size 2048x1152` alone for a pixel request. The CLI rejects combining
+it with aspect or resolution. GPT edges must be multiples of 16 with a
+long-to-short ratio up to 3:1. Verify dimensions after decoding. Providers
+can approximate, clamp or reject sizes. The CLI does no cropping or resizing.
 
-Authentication: `OPENROUTER_API_KEY` in the environment or a `.env` file.
+**Detail and planning.** GPT defaults to `--quality auto`. GPT 2.6 also takes
+`--complexity low|medium|high` for planning before rendering. A simple layout
+can use low complexity and high quality. Grok accepts quality and resolution
+independently. Leaving both out lets the provider choose.
 
-The Image API calls are stateless and this CLI exposes no thinking, search, or
-explicit mask control. Supply verified facts and reference images explicitly.
-Banana starts at `1K`; large poster headings can work at 1K. Use `2K` for finer
-copy/detail and consult its guide for examples and measured tradeoffs.
+**Encoding and alpha.** Use `--background transparent` for alpha. With GPT,
+choose PNG or WebP. With Banana 3, omit the format flag. For GPT JPEG or WebP
+only, `--output-compression` accepts integers from 0 to 100 and requires an
+explicit format. The suffix of `--out` alone cannot choose an encoder.
+Inspect the alpha channel and check edges on both light and dark backgrounds.
 
-## Examples
+## Generate images
 
-```bash
-# Sunburst: text-heavy poster at high quality
-python3 scripts/openrouter_image.py generate \
-  --model sunburst \
-  --prompt "竖版科技发布会海报，主标题“智能体时代”，副标题“2026 开发者大会”，大字清晰排版" \
-  --aspect 3:4 --quality high \
-  --out output/poster.png
+### A poster with exact copy
 
-# Flare: high-quality still with less planning and explicit WebP encoding
-python3 scripts/openrouter_image.py generate \
-  --model flare \
-  --prompt "A cozy alpine cabin at dawn, mist over the lake, warm light" \
-  --aspect 16:9 --quality high --complexity low --output-format webp \
-  --out output/cabin.webp
-
-# Banana (Nano Banana 2.1): 4K ultra-wide, resolution dialect
-python3 scripts/openrouter_image.py generate \
-  --model banana \
-  --prompt "A wide cinematic market street at golden hour, rich detail" \
-  --aspect 21:9 --resolution 4K \
-  --out output/market.png
-
-# Grok Imagine 2.0: stylized 2K illustration
-python3 scripts/openrouter_image.py generate \
-  --model grok \
-  --prompt "精致日漫插画头像，紫发设计师，发光蝴蝶，柔和侧光" \
-  --aspect 1:1 --resolution 2K --quality medium \
-  --out output/avatar.png
-
-# MAI-Image-2.6: product composition with an explicit setting
-python3 scripts/openrouter_image.py generate \
-  --model mai \
-  --prompt "极简陶瓷杯产品图，奶油白背景，柔和侧光" \
-  --aspect 1:1 \
-  --out output/cup.png
-```
-
-## Editing
-
-Provide one or more reference images with repeated `--image`. The CLI limits the
-count per model (16 for GPT, 14 for banana, 5 for MAI, 3 for Grok) and embeds
-them as `input_references`.
+Finalize the text first. Quote each string, assign its location and occurrence
+count, and exclude other lettering. Use `--prompt-file` for long prompts.
+For current facts, verify sources separately before supplying the text.
 
 ```bash
-# Keep a product exactly as-is, change only the background (sunburst)
-python3 scripts/openrouter_image.py edit \
-  --model sunburst \
-  --image product.png \
-  --prompt "仅把背景换成暖色日落渐变，产品本体与边缘完全保持不变。" \
-  --quality high --aspect 1:1 \
-  --out output/product-newbg.png
-
-# Composite two references with banana
-python3 scripts/openrouter_image.py edit \
-  --model banana \
-  --image person.png --image location.png \
-  --prompt "Image 1 is the person, image 2 is the location. Place the same person naturally in that location, matching the light direction." \
-  --resolution 2K --aspect 3:4 \
-  --out output/person-in-location.png
+python3 scripts/openrouter_image.py generate --model sunburst \
+  --prompt "竖版丝网印刷海报，靛蓝湖面上恰好三艘白帆船。顶部大标题“湖上来信”，下方“春日帆船展”，底部“4月12日 杭州”。每段只出现一次，不加其他文字。" \
+  --aspect 3:4 --quality high --out output/poster.png --dry-run
 ```
 
-Number references in their `--image` order, assign each a role, and name concrete
-preserved details. For follow-ups, pass the approved base again. The model guides
-cover source authority and drift recovery; generative edits do not guarantee
-unchanged pixels.
+Inspect digits, spacing, repeated characters, background signage and object
+counts separately. For a single typo, try a focused edit using the exact old
+and new text. Use deterministic typesetting for long or exact document text.
 
-## Batch from JSONL
+### Several drafts from one prompt
 
 ```bash
-python3 scripts/openrouter_image.py batch \
-  --input prompts.jsonl --out-dir output/batch --dry-run
-
-python3 scripts/openrouter_image.py batch \
-  --input prompts.jsonl --out-dir output/batch
+python3 scripts/openrouter_image.py generate --model muse \
+  --prompt "One teapot to the left, side light, handle visible, empty wall on the right for a headline. One full-frame photograph without text." \
+  --aspect 16:9 --resolution 768 --n 4 --output-format webp \
+  --out output/tea.webp --dry-run
 ```
 
-Each line is one job:
+Use `--n` for variations on the same brief. A single Muse request can return
+very similar compositions. For distinct directions, write one job per camera
+angle, subject scale or layout. For a storyboard, give each shot its own
+prompt. See [Muse prompting](references/muse-prompting.md) for selecting a
+draft and editing it at a larger tier.
+
+### A panoramic still
+
+```bash
+python3 scripts/openrouter_image.py generate --model banana \
+  --prompt "A lakeside market at dawn. Boats on the left, bridge at center, stalls on the right. One continuous horizon and consistent light." \
+  --aspect 21:9 --resolution 4K --out output/market.jpg --dry-run
+```
+
+For 8:1 or 1:8, describe connected zones and inspect seams, repetition and
+cropping. A 21:9 test at 8K returned 12244×5248. Resolution labels describe
+provider tiers. Inspect fine detail at delivery size before drawing conclusions.
+See [Banana prompting](references/banana-prompting.md) for layouts and edits.
+
+### Transparent assets and automatic alpha checks
+
+```bash
+python3 scripts/openrouter_image.py generate --model flare \
+  --prompt "A single mint enamel teapot with a copper handle. Isolated on transparency, no ground or shadow." \
+  --quality high --complexity low --background transparent \
+  --output-format webp --out output/teapot.webp --dry-run
+```
+
+For every `--background transparent` output, the CLI checks real decoded
+pixels, records dimensions, alpha range, transparent fraction, foreground
+bounds and an estimate of internal openings, and saves a black/white proof.
+Open `*.alpha-preview.png` to inspect halos and holes. Use the original file
+for edits. A missing, empty, fully opaque or never fully clear alpha channel
+fails the request while retaining the files and cost.
+
+To check a local file without generating, run
+
+```bash
+uv run scripts/openrouter_image.py inspect --image product.png --require-transparent
+```
+
+Use `--compare-to original.png` to measure change or `--preview proof.png`
+for a new side-by-side proof. See [transparent assets](references/transparent-assets.md)
+for the exact checks, caveats and edge review.
+
+### Animated GIFs
+
+```bash
+python3 scripts/openrouter_image.py generate --model flare \
+  --prompt "Looping pixel art. A lighthouse beacon pulses in the night. Fixed camera and steady horizon." \
+  --output-format gif --frame-count 4 --frame-duration-ms 100 \
+  --out output/beacon.gif --dry-run
+```
+
+Both GPT 2.6 models accept GIF. Frame settings require explicit GIF output.
+The API range is 2–64 frames and 20–2000 ms per frame. Providers can impose
+narrower limits. Frames share a pixel budget. Start with aspect alone.
+Decode and play the file to verify timing, visible motion and loop continuity.
+If a still arrives, report the mismatch. SVG is unavailable on these routes.
+
+## Edit or compose references
+
+Use the approved base as image 1. Number other images in argument order and
+state which supplies identity, product geometry, pose, setting or style.
+Resolve conflicts explicitly. Name the change and the features to preserve.
+Each call is stateless. For follow-ups, pass the last approved result again.
+When a label or face drifts, return to that base and supply the original source.
+
+```bash
+python3 scripts/openrouter_image.py edit --model grok --image product.png \
+  --prompt "Reframe the product into the left third of a wide banner. Extend the studio wall on the right. Preserve label, proportions and light direction." \
+  --aspect 5:2 --resolution 2K --quality medium \
+  --out output/banner.jpg --dry-run
+
+python3 scripts/openrouter_image.py edit --model mai \
+  --image product.png --image desk.png \
+  --prompt "Image 1 controls the product shape, glaze and logo. Image 2 controls desk layout and lighting. Place one product on the desk with a soft contact shadow." \
+  --aspect 4:3 --out output/composite.png --dry-run
+```
+
+For targeted edits use [Grok's reframing guidance](references/grok-prompting.md).
+For a scene with several sources see [MAI composition](references/mai-prompting.md).
+A higher reference limit alone cannot establish identity fidelity.
+
+### Continue, branch or roll back a still
+
+Start a session with a new `generate` or an initial `edit --image`. Each
+successful turn saves a version and selects it as the next base. Use explicit
+`--keep` rules for details the model should preserve on this branch.
+
+```bash
+uv run scripts/openrouter_image.py edit --session output/teapot --image product.png \
+  --model flare --background transparent --output-format webp --quality high \
+  --prompt "Change the enamel to cobalt blue." --keep "Keep the copper handle and margins."
+uv run scripts/openrouter_image.py edit --session output/teapot \
+  --prompt "Change only the lid knob to red." --keep "Keep the blue enamel."
+uv run scripts/openrouter_image.py session output/teapot
+```
+
+The second edit automatically uses the first output, settings and preservation
+rules. No server-side session is required. Use `--from-version v001` on an edit
+to branch, or `session output/teapot --checkout v001` for a free rollback.
+`--reset-keep` replaces old rules when combined with new `--keep` instructions.
+One version holds one still. For several alternatives, use `--out` first.
+
+Inspect the receipt against the parent and original, especially scale, crop,
+lettering and identity. Use `--with-original` to add the original reference or
+`--from-version original` to reapply accumulated changes from the source.
+See [iterative editing](references/iterative-editing.md) for reference order,
+cost accounting, version selection and recovery. The
+[transparent editing check](evals/results/2027-01-02-transparent-sessions.md)
+shows how a star and a daisy branched from the same version and how redrawing
+from the original reduced accumulated scale changes in one product test.
+
+### Mark an edit region
+
+```bash
+python3 scripts/openrouter_image.py edit --model sunburst \
+  --image desk.png --markup circle.png \
+  --prompt "Change only the circled mug to teal. Preserve the other objects and all lettering. Omit the annotation from the result." \
+  --aspect 3:4 --quality high --out output/desk-edited.png --dry-run
+```
+
+Use a separate transparent PNG overlay matching the encoded dimensions of
+image 1. Keep unmarked pixels transparent. The CLI checks the header and
+alpha capability. Inspect the actual region and neighboring objects after
+generation. Markup guides the edit without locking pixels. See the
+[GPT guide](references/sunburst-flare-prompting.md) for additional examples.
+
+## Batch jobs and recovery
+
+Save one object per line in `prompts.jsonl`. Use `images` for ordered reference
+paths and `markup` for a separate overlay. Use `aspect_ratio` for shape.
+The other flags use underscore names, such as `output_format` and `frame_count`.
 
 ```json
-{"name":"poster", "model":"sunburst", "prompt":"…", "aspect_ratio":"3:4", "quality":"high"}
-{"name":"wide-scene", "model":"banana", "prompt":"…", "aspect_ratio":"21:9", "resolution":"4K"}
+{"name":"poster","model":"sunburst","prompt":"展览海报，标题“潮汐”","aspect_ratio":"3:4","quality":"high"}
+{"name":"wide","model":"banana","prompt":"A long mountain ridge at sunrise","aspect_ratio":"21:9","resolution":"4K"}
 ```
 
-Supported job fields: `name`, `model` (alias or full id), `prompt`,
-`aspect_ratio`, `quality` / `resolution` (per model), `n`, `background`,
-`images` (reference paths), `output_compression`, `output_format`, `complexity`.
-The last two fields follow the model restrictions above. Results and a
-`batch-summary.json` land in the output directory. Jobs run sequentially.
-Legacy `aspect` is accepted; if both ratio keys are present, they must match.
-The full batch is validated before paid calls; unsupported fields are rejected.
-The summary checkpoints actual paths/cost after each attempt; a failed job makes
-execution exit nonzero. Read [batch execution and recovery](references/batch.md)
-for collision rules, dry-run limits, and retrying selected jobs.
+```bash
+python3 scripts/openrouter_image.py batch --input prompts.jsonl \
+  --out-dir output/batch --dry-run
+```
 
-## Quick parameter reference
+Use a fresh destination. The CLI validates all rows and reserves numbered
+variants, extensions and metadata before the first paid call. An invalid
+row stops preflight with its line number. Execution is sequential. Check
+`batch-summary.json` after every run. Retry only selected failed jobs after
+checking their charge status. Read [batch execution and recovery](references/batch.md)
+for the field list, collision rules and partial failures.
 
-| | sunburst / flare | banana | grok | mai |
-|---|---|---|---|---|
-| Detail | `--quality` auto→max | `--resolution` 1K/2K/4K | `--resolution` 1K/2K + `--quality` low/medium | none |
-| Planning | `--complexity` low/medium/high | none | none | none |
-| Encoding | `--output-format` png/jpeg/webp | provider default | provider default | provider default |
-| Variants | `--n` up to 10 | n = 1 | n = 1 | n = 1 |
-| References | up to 16 | up to 14 | **up to 3** | up to 5 |
-| Transparency | `--background transparent` | unsupported | unsupported | unsupported |
-| Ratios | incl. 21:9 | incl. 8:1, 4:1 | incl. 20:9 | 1:1/4:3/3:4/16:9/9:16/3:2/2:3 |
+## Inspect capabilities, results and costs
 
-Resolution labels are provider settings, not fixed dimensions or evidence of
-native rendering detail. Inspect actual sizes; each model guide records any
-observed dimensions separately from supported controls.
+```bash
+python3 scripts/openrouter_image.py models
+python3 scripts/openrouter_image.py models --model muse
+python3 scripts/openrouter_image.py models --live
+python3 scripts/openrouter_image.py models --live --model muse
+```
 
-The CLI checks each model's declared parameters, ratios, detail values, output
-counts, and reference ceilings before calling. For example, banana with
-`--quality`, mai with `--n 2`, or grok with a fourth `--image` fails with an
-explanatory message.
+Local commands read [the supported models](scripts/models.json). Use
+`models --live` to compare public parameters or inspect an endpoint's prices.
+An untracked model can be inspected without enabling it for generation.
+See [API controls](references/api.md) for discovery and route boundaries.
+The [live application check](evals/results/2027-01-02-image-api.md) records
+example dimensions, costs, edit results and observed limitations.
 
-## Notes
-
-- `--out` supplies the destination stem; GPT encoding is selected separately
-  with `--output-format`. Banana
-  returned JPEG in the live probes; the CLI saves `.jpg` when JPEG bytes arrive,
-  even if `--out` ends in `.png`, and preserves the returned bytes. Reference
-  MIME types are also detected from bytes, including older mislabeled files.
-- The returned `.json` records `usage.cost` per call — check it for spend.
-- Error codes: 402 out of credit, 404 unknown model / no provider, 429 rate
-  limited or upstream quota exhausted, 502 upstream failure. A quota/billing
-  429 needs upstream resolution; inspect usage rather than assuming a failed
-  request was unbilled. The CLI does not retry or silently switch models.
-- Streaming (SSE) is supported by the two GPT models but not yet exposed by this
-  CLI; buffered generation is the default.
+- Estimate using the current billing unit, references, detail settings and
+  number of outputs. A dry run validates structure and produces no quote.
+- Use actual paths from the sibling JSON or batch summary. Byte detection
+  determines the suffix. A requested PNG path can become a JPEG. Reference
+  MIME types also come from bytes. Keep the original bytes unless conversion
+  is requested.
+- Report the actual `usage.cost` once per request, including multi-output
+  requests. Missing usage means unknown spend. Check spelling, counts,
+  dimensions, requested alpha, preserved details and any motion before delivery.
+- For HTTP 402 check credit, 404 check availability, 429 check rate and
+  upstream quota, and 502 check provider status. Inspect activity after a
+  timeout before retrying. The CLI never retries or switches models silently.
