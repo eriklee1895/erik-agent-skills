@@ -8,6 +8,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 import unittest
 import urllib.error
@@ -20,6 +21,7 @@ PNG_BYTES = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = SKILL_DIR / "scripts" / "openrouter_image.py"
+sys.path.insert(0, str(SCRIPT_PATH.parent))
 spec = importlib.util.spec_from_file_location("openrouter_image", SCRIPT_PATH)
 assert spec is not None and spec.loader is not None
 mod = importlib.util.module_from_spec(spec)
@@ -145,7 +147,7 @@ class BatchTests(OfflineTests):
                         mod.run_batch(self.input, self.out, 123)
                     self.api.assert_not_called()
                     self.assertFalse(self.out.exists())
-        for value in ("", "8K", 512, [], {}):
+        for value in ("", "16K", 512, [], {}):
             with self.subTest(resolution=value):
                 self.write_jobs([{"model": "banana", "prompt": "Lake", "resolution": value}])
                 with self.assertRaisesRegex(SystemExit, r"batch line 1: .*resolution"):
@@ -256,7 +258,7 @@ class RequestTests(OfflineTests):
                 with self.subTest(model=model, quality=quality):
                     body = self.request(model_name=model, quality=quality)
                     self.assertEqual(body["quality"], quality)
-        for resolution in ("1K", "2K", "4K"):
+        for resolution in ("1K", "2K", "4K", "8K"):
             with self.subTest(resolution=resolution):
                 body = self.request(model_name="banana", resolution=resolution)
                 self.assertEqual(body["resolution"], resolution)
@@ -280,7 +282,7 @@ class RequestTests(OfflineTests):
                        {"model_name": "banana", "refs": [Path("ref.png")] * 15},
                        {"model_name": "banana", "aspect": "auto"},
                        {"resolution": "1K"}, {"model_name": "banana", "quality": "high"},
-                       {"model_name": "banana", "background": "transparent"},
+                       {"model_name": "banana-2.1", "background": "transparent"},
                        {"model_name": "banana", "compression": 80}):
             with self.subTest(kwargs=kwargs), self.assertRaises(SystemExit):
                 self.request(**kwargs)
@@ -323,7 +325,7 @@ class RequestTests(OfflineTests):
     def test_generate_and_edit_reject_bad_detail_values_before_api(self):
         for command in ("generate", "edit"):
             for model, field, value in (("sunburst", "quality", "ultra"),
-                                        ("banana", "resolution", "8K")):
+                                        ("banana", "resolution", "16K")):
                 with self.subTest(command=command, model=model):
                     with self.assertRaisesRegex(SystemExit, field):
                         self.run_cli(command, "--model", model, "--prompt", "Poster",
@@ -584,16 +586,16 @@ class GrokAndMaiTests(OfflineTests):
         self.assertNotIn("resolution", body)
         self.assertNotIn("quality", body)
 
-    def test_grok_rejects_a_fourth_reference(self):
+    def test_grok_rejects_a_sixth_reference(self):
         ref = self.root / "ref.png"
         ref.write_bytes(PNG_BYTES)
-        with self.assertRaisesRegex(SystemExit, "at most 3 reference"):
-            self.request(model_name="grok", refs=[ref] * 4)
-        body = self.request(model_name="grok", refs=[ref] * 3)
-        self.assertEqual(len(body["input_references"]), 3)
+        with self.assertRaisesRegex(SystemExit, "at most 5 reference"):
+            self.request(model_name="grok", refs=[ref] * 6)
+        body = self.request(model_name="grok", refs=[ref] * 5)
+        self.assertEqual(len(body["input_references"]), 5)
 
     def test_grok_rejects_unsupported_quality_and_limits(self):
-        for kwargs in ({"quality": "high"}, {"n": 2},
+        for kwargs in ({"quality": "high"}, {"n": 11},
                        {"aspect": "4:5"}, {"background": "transparent"},
                        {"compression": 80}):
             with self.subTest(kwargs=kwargs), self.assertRaises(SystemExit):

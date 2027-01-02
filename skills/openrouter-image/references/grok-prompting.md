@@ -10,10 +10,10 @@ it is not a claim that Grok outperforms the other aliases on these tasks.
 | Control | Supported values | CLI behavior |
 |---|---|---|
 | `--resolution` | `1K`, `2K` | omitted when not supplied |
-| `--quality` | `low`, `medium` | omitted when not supplied |
-| `--aspect` | 1:1, 3:4, 4:3, 9:16, 16:9, 2:3, 3:2, 9:19.5, 19.5:9, 9:20, 20:9, 1:2, 2:1, auto | CLI default `1:1` |
-| `--n` | 1 | separate calls for alternatives |
-| `--image` | up to 3 references | order becomes reference numbering |
+| `--quality` | `low`, `medium`, `auto` | omitted when not supplied |
+| `--aspect` | 1:1, 3:4, 4:3, 9:16, 16:9, 2:3, 3:2, 9:19.5, 19.5:9, 9:20, 20:9, 1:2, 2:1, 21:9, 5:2, auto | CLI default `1:1` |
+| `--n` | 1–10 | alternatives to the same prompt |
+| `--image` | up to 5 references | order becomes reference numbering |
 | background / compression / mask / search | unavailable here | no passthrough control in this CLI |
 
 Resolution and quality are independent, optional controls. Pin them for
@@ -22,10 +22,8 @@ higher available detail settings, without guaranteeing fine text or identity.
 The provider decides defaults when a field is absent; the CLI does not infer
 them from the command name or reference count.
 
-xAI's native examples use lowercase `2k`, separate generation/edit routes, and
-also document quality `auto`. This CLI uses uppercase `2K`, `input_references`,
-and only the `low`/`medium` values declared by OpenRouter. Do not copy native
-request fields or defaults into this route.
+Use uppercase `2K` and `input_references` on OpenRouter. The current
+endpoint accepts `--quality auto` and multiple outputs in one request.
 
 ## New image: make the subject recognizable
 
@@ -91,12 +89,12 @@ perspective, and reserved title space.
 
 For multiple references, assign each a role in `--image` order, for example
 approved composition, identity, product. State which governs any conflict;
-three total is the ceiling, including the approved base. Add original identity
+five total is the ceiling, including the approved base. Add original identity
 or product references when they address drift, not automatically on every call.
 
 ## Evidence and sources
 
-OpenRouter controls were checked on 2026-11-05. Earlier application notes from
+OpenRouter controls were checked on 2027-01-02. Earlier application notes from
 2026-11-04 reported 2048×2048 at 1:1 and 1776×2368 at 3:4 using the 2K setting.
 These are observed dimensions, not fixed edge limits or proof of internal
 rendering detail. Short Chinese copy and a two-reference edit worked in that

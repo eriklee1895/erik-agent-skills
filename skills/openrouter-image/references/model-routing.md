@@ -1,90 +1,49 @@
-# Model routing guide
+# Choosing among the supported image models
 
-Five curated models behind OpenRouter's dedicated Image API. Select by the
-requested model, required controls, and reference workflow. Each model guide
-owns its parameters, prompting methods, and verification limits.
+Use the requested model if it can satisfy the brief. For requests without a
+model preference, identify the hard constraints first. If several candidates
+fit, use the one suited to the most important review criterion.
 
-## Decision matrix
+## Decisions that change the model
 
-| Requirement | Candidate | Basis |
+| User requirement | Choice | What to verify |
 |---|---|---|
-| Several variants in one call | sunburst / flare | `--n` up to 10; other aliases return one |
-| Transparent background | sunburst / flare | explicit background control |
-| GPT text/layout or controlled edits | sunburst; flare for the speed tier | same controls; detail and speed tiers, respectively |
-| GPT 2.6 planning control | sunburst / flare | `--complexity low/medium/high`; independent of quality |
-| Native GPT 2.6 GIF, SVG, or markup editing | a supported native API | currently unavailable through these OpenRouter GPT endpoints |
-| Ultra-wide/tall `8:1`, `1:8`, `4:1`, or 4K output setting | banana | supported ratios and resolution settings |
-| Grok subject-led stills, reframing, or targeted edits | grok | independent 1K/2K and low/medium controls; up to three references |
-| MAI compositions combining subject, product, scene and style | mai | up to five references; role/authority-based iterative editing |
-| More than three references | mai (up to 5), banana (14), GPT (16) | Grok's endpoint accepts at most three |
-| Image based on current facts | research, then chosen model | this CLI has no search/grounding control |
-| Cost-constrained batch | compare current rates and request settings | no fixed cheapest model or stored price ranking |
+| A layout with several verbatim strings | `sunburst`, or `flare` for iterations | Every character, punctuation, line break and occurrence |
+| A blinking icon or looping beacon | `flare` or `sunburst` with GIF output | Frame count, timing and visible motion |
+| A transparent product with WebP delivery | GPT with explicit WebP | Actual encoding and alpha around the subject |
+| An 8:1 header or 1:8 vertical strip | `banana` | Returned dimensions, seams and subject count |
+| Four 768-tier drafts from one brief | `muse` with `--n 4` | Composition, negative space and consistency |
+| Several 4K-tier candidates in one call | `muse` | Output count, cost and actual dimensions |
+| A 5:2 reframe with separate quality control | `grok` | Subject scale, crop and new background continuity |
+| Composition from an approved base and four source images | `mai` | Which reference controls each detail |
+| More than ten references | GPT up to 16, Banana up to 14 | Reference order and visible conflicts |
 
-Grok and MAI also generate images without references. Their rows identify useful
-workflows, not capabilities exclusive to them or a ranking against other models.
-For an ordinary request with no model preference or control requirement, use the
-CLI default, sunburst. Honor an explicitly requested model when it can meet the
-requirements; explain a required model change before generating.
+A requested combination may have no match. For example, Banana accepts 8:1
+but returns one image per call. To produce four such alternatives, plan four
+jobs with distinct names and include all four calls in the estimate. If the
+user requires one call, explain the conflict before changing the aspect.
 
-## Match the controls to the deliverable
+## Version pins
 
-Sunburst and Flare share quality, variants, reference, and background controls.
-They expose complexity through OpenAI provider passthrough and support PNG/JPEG/WebP encoding. Compression requires explicit
-JPEG/WebP. Transparent background requires PNG/WebP.
-Model selection and `--quality` are separate choices: Flare at `max` is still the
-speed tier. Inspect copy and preserved details on either model.
+| Short name | Exact ID | Compatibility behavior |
+|---|---|---|
+| `banana-2.1` | `google/gemini-nano-banana-2.1` | Up to 4K, no background control |
+| `sunburst-2.5` | `openai/gpt-image-2.5-sunburst` | Stills without complexity or markup |
+| `flare-2.5` | `openai/gpt-image-2.5-flare` | Stills without complexity or markup |
 
-Banana exposes 1K/2K/4K and extreme ratios. Start at 1K for a draft or large
-headings; increase the resolution when the intended viewing size needs it. A
-prior 4K/21:9 probe returned 6336×2688. This is an observed canvas, not evidence
-of better detail, text accuracy, or the internal rendering method.
+`banana-3` and `nano-banana-3` resolve to `banana`. The CLI accepts the full
+ID of any supported model. Pin full IDs in a benchmark or a long-lived job
+file. Check [the API guide](api.md) before changing the catalog.
 
-Grok exposes resolution and quality independently. Pin both for a controlled
-comparison; leaving either absent uses the provider's default. Use its guide's
-subject/material/light recipe for generation, and a focused change followed by
-preservation instructions for edits and reframing.
+## Comparing visual results and costs
 
-MAI combines multiple visual sources without a quality or resolution flag on
-this CLI. Assign each reference a role and choose which source governs framing,
-identity, product details, and style. Reuse the approved base for the next edit.
-The reference ceiling does not measure identity preservation or fusion quality.
+Hold prompt, references and delivery aspect constant. Match the intended
+viewing size while reviewing. If quality or resolution settings differ,
+record them with the comparison. Do not infer a stable ranking from one run.
+For Muse selection and follow-ups, read [the Muse guide](muse-prompting.md).
 
-## Quality and cost decisions
-
-Check outputs against the actual brief: exact copy, counts, composition, face or
-product details, and requested dimensions. A successful sample is evidence for
-that sample; it does not establish a stable model ranking. When a quality choice
-matters, compare candidates on the same brief, references, and delivery size.
-
-For a budget estimate, consult current OpenRouter model/endpoint rates and state
-the request assumptions: reference inputs, detail settings, output count, and
-batch size. Use a range when token usage is unknown. Read actual `usage.cost`
-from saved metadata and `batch-summary.json` after execution; missing usage is
-unknown spend. Preflight/dry-run performs no generation and returns no quote.
-
-## Prompting references
-
-- [sunburst-flare-prompting.md](sunburst-flare-prompting.md): quoted copy,
-  Change/Preserve edits, variants, and transparency.
-- [banana-prompting.md](banana-prompting.md): text/layout, reference authority,
-  stateless follow-ups, extreme formats, and endpoint boundaries.
-- [grok-prompting.md](grok-prompting.md): subject/material/light structure,
-  targeted edits, reframing, and independent detail settings.
-- [mai-prompting.md](mai-prompting.md): multi-reference composition, source
-  precedence, iterative edits, and grounding boundaries.
-
-## Access path and sources
-
-This CLI uses `/api/v1/images`. Native APIs and other gateways can expose
-different values or extra controls; use the chosen guide's OpenRouter matrix.
-The CLI does not retry or silently switch models. See [batch.md](batch.md) for
-preflight, actual output paths, failure receipts, and controlled recovery.
-
-- [OpenRouter Image API](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)
-- [OpenRouter image model descriptors](https://openrouter.ai/api/v1/images/models)
-- [Sunburst](https://openrouter.ai/openai/gpt-image-2.6-sunburst),
-  [Flare](https://openrouter.ai/openai/gpt-image-2.6-flare),
-  [Banana](https://openrouter.ai/google/gemini-nano-banana-2.1),
-  [Grok](https://openrouter.ai/x-ai/grok-imagine-image-2.0), and
-  [MAI](https://openrouter.ai/microsoft/mai-image-2.6): current model information
-  and rates.
+For an estimate, inspect the live endpoint's billing units. Count outputs
+for per-image pricing. For token pricing, include prompt, references, quality
+and output size and give a range when usage is uncertain. For a completed
+multi-output call, count the request's reported cost once. Sum known job
+costs separately from jobs with unknown charges.

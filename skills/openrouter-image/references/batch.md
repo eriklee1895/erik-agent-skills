@@ -8,28 +8,28 @@ Use `aspect_ratio` in JSONL. Legacy `aspect` remains accepted; if both keys are
 present, their values must match. The `generate` / `edit` CLI flag is still
 `--aspect`.
 
-`prompt` is required and must be a non-empty string. Defaults apply only when a
-field is omitted: model=`sunburst`, aspect_ratio=`1:1`, n=1, GPT quality=`auto`,
-banana resolution=`1K`, images=[]; unnamed outputs use `job-000`, etc., based on
-the physical zero-based row. Grok's quality/resolution fields are omitted unless
-supplied; MAI accepts neither. Optional GPT `complexity` accepts low/medium/high and maps
-to `provider.options.openai.complexity`. Optional GPT `output_format` accepts
-png/jpeg/webp; `output_compression` requires explicit jpeg/webp and transparent
-background cannot use jpeg. GIF/SVG and frame controls are rejected before any
-paid call, including when they occur on a later row. Explicit nulls, empty strings, invalid types or
-model values, dialect mismatches, and unknown fields (including typos) are
-errors. `images` must be a list of reference path strings; paths resolve from
-the current working directory, as they do for `--image`. Blank lines and lines
-starting with `#` are ignored.
+Each row accepts `name`, `model`, `prompt`, `images`, `aspect_ratio`, `size`,
+`quality`, `resolution`, `n`, `background`, `output_format`,
+`output_compression`, `complexity`, `markup`, `frame_count` and
+`frame_duration_ms`. See [API controls](api.md) for combinations. Use the
+same values as the single CLI. For example, `markup` is a local PNG path,
+`images` is an ordered list of paths and frame controls require GIF output.
+
+Provide a non-empty prompt for every job. Defaults are `sunburst`, one output and 1:1 where
+supported unless pixel size is set. GPT defaults to quality `auto`, Banana
+to 1K. Omit unused fields. Nulls, blank values, unknown keys and unsupported
+model controls fail preflight. Unnamed jobs use `job-000` etc. based on the
+physical zero-based row. Blank lines and lines starting with `#` are ignored.
 
 `name` is a filename stem, not a path: no `/`, `\`, NUL, `.` or `..` names.
 Output names must not collide within a batch (case-insensitive), including
-numbered variants, their possible PNG/JPEG/WebP extensions, metadata, and the
+numbered variants, their possible PNG/JPEG/WebP/GIF extensions, metadata, and the
 reserved `batch-summary.json`.
 For n>1, previews list `name-1.png`, `name-2.png`, etc.; actual extensions
 follow the returned image bytes. Providers may return fewer
 than n images; one returned image uses `name.png`, and the summary records the
-actual saved paths. Existing images at chosen targets are overwritten; use a
+actual saved paths. If a provider returns more images than requested, the CLI
+rejects the response before writing any unreserved variants. Existing images at chosen targets are overwritten; use a
 fresh output directory to keep older runs.
 
 The entire batch is parsed, validated, and its references loaded before the
@@ -57,8 +57,14 @@ saved one at a time; if a later item is malformed, completed images and reported
 cost remain in the summary. Checks cover JSON/data/base64 and supported raster signatures, not visual
 quality or pixel dimensions. JSON checkpoints preserve existing file permissions.
 
-Offline regression tests (standard library only):
+Transparent jobs require Pillow before any paid job starts. The preflight also
+reserves each `*.alpha-preview.png`. A rejected alpha result preserves the files,
+per-image review and known cost and makes the batch exit nonzero. Sessions
+are separate from JSONL. Use [iterative editing](iterative-editing.md) for
+jobs that depend on the previous result.
+
+Run offline regression tests with Pillow available.
 
 ```bash
-python3 -m unittest discover -s tests -v
+uv run --with Pillow python -m unittest discover -s tests -v
 ```

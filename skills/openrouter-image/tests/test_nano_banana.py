@@ -12,7 +12,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "openrouter_image.py"
-NEW_BANANA = "google/gemini-nano-banana-2.1"
+sys.path.insert(0, str(SCRIPT.parent))
+NEW_BANANA = "google/gemini-nano-banana-3"
 PNG_BYTES = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6nAAAAABJRU5ErkJggg==")
 JPEG_BYTES = base64.b64decode("/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDxyiiiv3E8w//Z")
 
@@ -26,7 +27,7 @@ def load_cli():
 
 class RequestContractTests(unittest.TestCase):
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(SCRIPT), "generate", "--prompt", "A blue ceramic cup", "--out", "/private/tmp/unused-image.png", "--dry-run", *args], text=True, capture_output=True)
+        return subprocess.run([sys.executable, str(SCRIPT), "generate", "--prompt", "A blue ceramic cup", "--out", str(Path(tempfile.gettempdir()) / "unused-image.png"), "--dry-run", *args], text=True, capture_output=True)
 
     def request(self, *args):
         result = self.run_cli(*args)
@@ -48,18 +49,18 @@ class RequestContractTests(unittest.TestCase):
         self.assertIn("1K, 2K, 4K", result.stderr)
 
     def test_invalid_resolution_is_rejected_before_network(self):
-        for resolution in ("2k", "8K", "banana"):
+        for resolution in ("2k", "16K", "banana"):
             with self.subTest(resolution=resolution):
                 self.assertNotEqual(self.run_cli("--model", "banana", "--resolution", resolution).returncode, 0)
 
     def test_banana_supported_tiers_and_ultrawide_ratio(self):
-        for resolution in ("1K", "2K", "4K"):
+        for resolution in ("1K", "2K", "4K", "8K"):
             body = self.request("--model", "banana", "--resolution", resolution, "--aspect", "8:1")
             self.assertEqual(body["aspect_ratio"], "8:1")
             self.assertEqual(body["resolution"], resolution)
 
     def test_banana_rejects_gpt_controls_and_multiple_outputs(self):
-        for flags in (("--quality", "high"), ("--background", "transparent"), ("--n", "2"), ("--aspect", "auto")):
+        for flags in (("--quality", "high"), ("--background", "glass"), ("--n", "2"), ("--aspect", "auto")):
             with self.subTest(flags=flags):
                 self.assertNotEqual(self.run_cli("--model", "banana", *flags).returncode, 0)
 
@@ -140,6 +141,14 @@ class RequestContractTests(unittest.TestCase):
         self.assertNotEqual(self.run_cli("--model", "flare", "--quality", "ultra").returncode, 0)
 
 class ImageFormatTests(unittest.TestCase):
+    def test_constrained_reference_header_sizes(self):
+        cli = load_cli()
+        for raw in (PNG_BYTES, JPEG_BYTES, WEBP_BYTES):
+            with self.subTest(mime=cli.image_mime(raw)):
+                self.assertEqual(cli.dimensions(raw, cli.image_mime(raw)), (1, 1))
+        with self.assertRaisesRegex(SystemExit, "dimensions"):
+            cli.dimensions(JPEG_BYTES[:6], "image/jpeg")
+
     def test_jpeg_output_uses_jpeg_extension_without_transcoding(self):
         cli = load_cli()
         with tempfile.TemporaryDirectory() as directory:

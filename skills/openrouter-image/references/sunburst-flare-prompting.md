@@ -28,48 +28,55 @@ addresses a visible requirement, and read actual usage after generation.
 |---|---|---|
 | `--quality` | auto/low/medium/high/xhigh/max | rendering detail, latency, and cost tradeoff |
 | `--complexity` | low/medium/high | 2.6 planning before rendering; omitted uses the upstream default |
-| `--output-format` | png/jpeg/webp | omitted uses provider default; GIF/SVG unavailable on this route |
+| `--output-format` | png/jpeg/webp/gif | GIF on 2.6 only, no SVG |
 | `--output-compression` | 0–100 | requires explicit jpeg/webp; PNG has no compression knob here |
 | `--n` | 1–10 | distinct variants of one prompt |
-| `--aspect` | 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, auto | `auto` allowed |
+| `--aspect` | 1:1, 3:2, 2:3, 4:3, 3:4, 16:9, 9:16, 21:9, 4:5, 5:4, 2:1, 1:2, 3:1, 1:3, auto | `auto` allowed |
 | `--background` | auto/transparent/opaque | transparency is native |
 | references | up to 16 | repeated `--image` |
-| streaming | API supported | SSE partial frames; not exposed by this CLI |
+| streaming | API supported | CLI uses buffered responses |
 
 `complexity` and `quality` are separate: use less planning for a straightforward
 draft, more planning for a complex arrangement, and quality for rendering detail.
 The CLI sends complexity under `provider.options.openai`, never as a top-level
 field. Native OpenAI's default is high; this CLI omits the field when unspecified.
-Transparent background requires PNG or WebP and is rejected with JPEG.
+Transparent background requires PNG or WebP and is rejected with JPEG and GIF.
 
-## OpenRouter access boundary
+## GIF and markup on OpenRouter
 
-OpenAI's official API demo describes its GIF workflow as sprite-sheet generation followed by automatic frame extraction and looping GIF assembly. Native GIF names the finished API deliverable. OpenRouter's supported output formats determine whether that workflow is available through this access path. [Official OpenAI demo](https://www.youtube.com/watch?v=9ZxCOHkfn_8)
+```bash
+python3 scripts/openrouter_image.py generate --model flare \
+  --prompt "A small lighthouse beacon pulses once and returns to dim. Fixed camera, seamless loop." \
+  --output-format gif --frame-count 4 --frame-duration-ms 100 --out output/beacon.gif --dry-run
 
-Use `POST https://openrouter.ai/api/v1/images` for generation and edits.
-Reference images use `input_references`; this route exposes no native mask or
-markup image field. GPT 2.6's native GIF and SVG features appear in the model
-description, but OpenRouter's per-endpoint output formats are png/jpeg/webp and
-its passthrough allowlist is only moderation/complexity. `frame_count` and
-`frame_duration_ms` are unavailable; do not bury them inside provider options.
-The global Image API can return SVG for other vector models, which does not
-establish SVG support for GPT 2.6.
+python3 scripts/openrouter_image.py edit --model sunburst \
+  --image desk.png --markup circle.png --prompt "Recolor the circled mug teal. Preserve the rest of the desk. Remove the guide." \
+  --out output/desk.png --dry-run
+```
 
-Buffered responses carry `data[].b64_json`, optional `media_type`, and `usage`.
-Inspect actual bytes and the saved metadata's `response.images` labels. Rates
-on 2026-11-05 were $5/M text-input tokens, $8/M image-input tokens, and $30/M
-image-output tokens for both tiers; query current rates before budgeting and
-use actual `usage.cost` after calls.
+The Image API documents top-level `frame_count` (2–64) and
+`frame_duration_ms` (20–2000) with GIF output. Providers can impose narrower
+limits. Frames share a pixel budget, so start with aspect alone. `n` counts
+outputs. Play the result, count frames and check timing and loop continuity.
+The CLI saves GIF bytes and flags an unexpected still format. A GIF signature
+alone cannot establish motion.
 
-Verified sources (2026-11-05):
+Pass a separate transparent PNG layer at the first reference's encoded
+dimensions. The CLI checks headers and alpha capability. Verify that unmarked
+areas are transparent and inspect the target after generation. The overlay
+uses the same image URL structure as one reference in a separate top-level
+`markup` field. It provides guidance without locking pixels.
 
-- [Sunburst endpoint descriptor](https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-sunburst/endpoints)
-- [Flare endpoint descriptor](https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints)
-- [OpenRouter Image API](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)
-- [Typed Python SDK image parameters](https://openrouter.ai/docs/client-sdks/python/sdks/images/README.md)
+The [Image API guide](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)
+documents both features. [Sunburst](https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-sunburst/endpoints)
+and [Flare](https://openrouter.ai/api/v1/images/models/openai/gpt-image-2.6-flare/endpoints)
+list GIF but omit SVG as of 2027-01-02. The older November 2026 rejection
+record applies only to that earlier deployment. GPT 2.5 remains still-only.
 
-Model choice (`flare`) and `--quality max` are separate: "flare + quality max"
-is the fast family at maximum detail, not a different model.
+In a [2027-01-02 check](../evals/results/2027-01-02-image-api.md), Flare
+returned four 100 ms GIF frames and correctly recolored the circled sail on
+a three-boat poster. Verify the final-to-first transition even when the
+encoded frame timing is correct.
 
 ## Prompting patterns
 

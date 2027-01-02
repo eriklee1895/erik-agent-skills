@@ -1,43 +1,36 @@
-# Prompting Nano Banana 2.1 (`banana`)
+# Prompting Nano Banana 3 (`banana`)
 
-Model: `google/gemini-nano-banana-2.1`, accessed through OpenRouter's dedicated
-`/api/v1/images` route. The guidance below separates this route's controls from
-capabilities available through Google's native API.
+`banana` selects [google/gemini-nano-banana-3](https://openrouter.ai/api/v1/images/models/google/gemini-nano-banana-3/endpoints).
+Pin [banana-2.1](https://openrouter.ai/api/v1/images/models/google/gemini-nano-banana-2.1/endpoints)
+to replay older jobs. The prompt examples and historical comparisons below come from 2.1.
+Version 3 observations are reported separately.
 
 ## Choose the output budget
 
-| Lever | Supported here | Use |
-|---|---|---|
-| `--resolution` | `1K`, `2K`, `4K`; default `1K` | 1K for drafts or large headings; 2K for finer copy/detail |
-| `--aspect` | explicit ratio, including `8:1`, `1:8`, `4:1`, `21:9` | match the deliverable; no `auto` |
-| references | up to 14 total | assign each repeated `--image` a role |
-| `--n` | 1 | separate calls for alternatives |
+- Start at 1K for drafts. Try 2K for finer copy, or 4K for a larger canvas.
+  Both provider descriptors for 3 also list 8K as of 2027-01-02, although
+  the [model overview](https://openrouter.ai/google/gemini-nano-banana-3)
+  lists tiers only through 4K. Verify returned dimensions and actual cost.
+- Version 3 adds `--background transparent` or `opaque`. Leave the encoder
+  unspecified and inspect the returned alpha channel. Version 2.1 accepts
+  neither background nor 8K. Neither version accepts 512, quality or auto aspect.
+- Both versions take up to 14 references and one output. Use explicit ratios
+  including 8:1, 1:8, 4:1 and 21:9. Allow room to crop for exact placement.
+  The 2.1 probes returned 5856×704 at 8:1 / 2K and 6336×2688 at 21:9 / 4K.
+  All 12 historical outputs were JPEG. Use the actual saved paths.
+- This route exposes no thinking, search or mask flag in the CLI. Research
+  current facts separately. No prompt can activate an undeclared tool.
 
-512px is no longer supported. Resolution changes the output pixel budget,
-not a quality or thinking setting. A large returned file alone does not prove
-native detail or accurate text; inspect at the intended viewing size. Check the
-decoded dimensions as well: an `8:1` / `2K` probe returned 5856×704 (about 8.32:1),
-and `21:9` / `4K` returned 6336×2688. Allow room to crop when exact aspect or
-placement is a delivery requirement.
+## Version 3 observations
 
-`--out` does not select an encoding. All 12 live outputs were JPEG; the CLI
-detects image bytes, saves the matching extension, and records the actual paths
-in metadata. It also detects reference MIME from bytes, so an old JPEG named
-`.png` is uploaded as `image/jpeg` rather than mislabeled.
-
-Google's direct API supports `minimal`, `medium` (default), and `high` thinking,
-and Web/Image Search grounding. The checked OpenRouter Image API endpoint does
-not expose thinking/search parameters or allow them as passthrough options.
-This CLI has no thinking, search, mask, or conversation-history flag. Do not
-invent those controls or imply that asking for current facts activates search.
-For factual imagery, research separately, then supply the verified facts in the
-prompt. An annotated reference can guide a semantic edit; it is not a hard
-pixel mask. Transparency/background control is unavailable on this route.
+A [2027-01-02 check](../evals/results/2027-01-02-image-api.md) returned
+a 12244×5248 JPEG for 8K at 21:9 and a 1024×1024 RGBA PNG for a transparent
+1K product. One 3:4 poster included a pale margin despite the full-bleed
+instruction. Verify the outer edges, transparency and delivery size.
 
 ## Exact copy and layout
 
-2.1 improves text rendering and infographic layout, but small text, long
-paragraphs, exact positioning, and unwanted added copy remain inspection points.
+Inspect small text, long paragraphs, positioning and unwanted added copy.
 Finalize the wording before generating the image. Put verbatim strings in
 quotes, give each a layout role, and state how often each appears. Keep visual
 style instructions separate from the copy list.
@@ -70,8 +63,7 @@ not a guarantee for small or dense text.
 ## Reference roles and authority
 
 Up to 14 images is the API ceiling, not a guarantee that 14 identities will
-survive a composite. Google's guidance distinguishes up to 4 character references
-and up to 10 object references. Start with the fewest clear references that cover
+survive a composite. Start with the fewest clear references that cover
 the job; add another view only when it resolves an ambiguity.
 
 - Use a clear face/subject view for identity, a readable front view for a product
@@ -125,7 +117,6 @@ rather than certifying a generative edit as pixel-identical.
 
 ## Extreme formats
 
-2.1 specifically addresses tiling artifacts on wide/panoramic formats at 2K/4K.
 For `8:1`, describe left/center/right zones with a continuous horizon,
 perspective, light direction, and transitions. For `1:8`, describe top-to-bottom
 zones. Inspect seams, repeated structures, and subject cropping across the whole
@@ -143,7 +134,7 @@ do not imply unchanged foreground pixels; the date/background edits retained
 their semantic content but showed pixel differences outside the requested change.
 For candidates in parallel, launch separate calls with distinct output paths.
 
-## Sources and verification
+## Historical 2.1 verification
 
 Endpoint capabilities were checked on 2026-10-08 against OpenRouter's
 `GET /api/v1/images/models` and
@@ -157,7 +148,7 @@ two-reference composite, date-only edit, two background edits, and 2K/4K
 panoramas. The examples above reflect those inspected outputs. This is a small
 application probe, not a reliability benchmark or a head-to-head GPT comparison;
 14-reference capacity, thinking/search control, transparency and long edit
-chains were not tested. Nano Banana 2 observations do not establish 2.1 performance.
+chains were not tested. These results apply only to version 2.1.
 
 - [OpenRouter model](https://openrouter.ai/google/gemini-nano-banana-2.1) and
   [Image API capabilities](https://openrouter.ai/docs/guides/overview/multimodal/image-generation)

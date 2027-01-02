@@ -1,9 +1,8 @@
-# Prompting MAI-Image-2.6 (`mai`)
+# Prompting MAI Image 2.6 (`mai`)
 
-Model: `microsoft/mai-image-2.6`, through OpenRouter's `/api/v1/images`.
-Microsoft describes this tier around generation, multi-reference composition,
-and controllable iterative edits. Use this guide to turn a brief, composition,
-product assets, and style references into an explicit edit contract.
+Use `microsoft/mai-image-2.6` for generating scenes and composing multiple
+references. Identify which source controls each element before describing
+the change. Supply the approved base again for each follow-up request.
 
 ## Controls on this route
 
@@ -16,7 +15,7 @@ product assets, and style references into an explicit edit contract.
 
 Choose a fixed ratio for a series or a known placement. Use `auto` when the
 composition may determine the frame. There is no 2K/4K selector in this CLI;
-requesting a size in prose does not create an API control. Inspect actual
+the provider can clamp pixel requests made with `--size`. Inspect actual
 dimensions and legibility before committing to a delivery size.
 
 MAI's upstream capabilities include web grounding. The checked OpenRouter Azure
@@ -98,7 +97,7 @@ For pixel-exact preservation outside a region, use deterministic compositing.
 
 ## Evidence and sources
 
-OpenRouter controls were checked on 2026-11-05. Earlier application notes from
+OpenRouter controls were checked on 2027-01-02. Earlier application notes from
 2026-11-04 observed 768×1024 at 3:4 and 1024×1024 at 1:1. Treat these as samples,
 not a declared universal output ceiling. Short Chinese copy and a two-reference
 edit worked in the small probe; five-reference capacity comes from the endpoint

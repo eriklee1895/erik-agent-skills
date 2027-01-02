@@ -1,19 +1,11 @@
 #!/usr/bin/env -S uv run
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# dependencies = ["Pillow>=11"]
 # ///
 """Generate, edit, and batch-create images through the OpenRouter unified image API.
 
-Supported model shortlist (deliberately curated, not the full OpenRouter catalog):
-  sunburst  openai/gpt-image-2.6-sunburst   detail tier (quality 6 tiers, n<=10)
-  flare     openai/gpt-image-2.6-flare      speed tier (same parameter matrix)
-  banana    google/gemini-nano-banana-2.1   Nano Banana 2.1 (resolution tiers, n=1)
-  grok      x-ai/grok-imagine-image-2.0     independent detail controls (3 refs, n=1)
-  mai       microsoft/mai-image-2.6         multi-reference editing (5 refs, n=1)
-
-Each model declares the parameters it supports; requests are validated against
-that declaration before any network call.
+Run "models" to list local aliases or "models --live" to check the public catalog.
 """
 
 from __future__ import annotations
@@ -23,99 +15,27 @@ import base64
 import binascii
 import http.client
 import json
+import math
 import os
+import re
 import stat
+import struct
 import tempfile
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+import edit_session
+from image_review import inspect_image, preview_path, require_decoder
+
 API_URL = "https://openrouter.ai/api/v1/images"
 
-# Parameter matrices transcribed from
-# GET https://openrouter.ai/api/v1/images/models and the banana per-endpoint
-# record (2026-10-08); GPT 2.6 endpoint records rechecked 2026-11-05.
-# GPT 2.6 complexity is an OpenAI passthrough. GIF/SVG and animation controls
-# are not supported by these GPT endpoints despite native-model capabilities.
-MODELS: dict[str, dict] = {
-    "sunburst": {
-        "id": "openai/gpt-image-2.6-sunburst",
-        "dialect": "gpt",
-        "aspect_ratios": ["1:1", "3:2", "2:3", "4:3", "3:4",
-                          "16:9", "9:16", "21:9", "auto"],
-        "qualities": ["auto", "low", "medium", "high", "xhigh", "max"],
-        "quality_default": "auto",
-        "backgrounds": ["auto", "transparent", "opaque"],
-        "compression_range": (0, 100),
-        "output_formats": ["png", "jpeg", "webp"],
-        "complexities": ["low", "medium", "high"],
-        "n_max": 10,
-        "refs_max": 16,
-        "streaming": True,
-    },
-    "flare": {
-        "id": "openai/gpt-image-2.6-flare",
-        "dialect": "gpt",
-        "aspect_ratios": ["1:1", "3:2", "2:3", "4:3", "3:4",
-                          "16:9", "9:16", "21:9", "auto"],
-        "qualities": ["auto", "low", "medium", "high", "xhigh", "max"],
-        "quality_default": "auto",
-        "backgrounds": ["auto", "transparent", "opaque"],
-        "compression_range": (0, 100),
-        "output_formats": ["png", "jpeg", "webp"],
-        "complexities": ["low", "medium", "high"],
-        "n_max": 10,
-        "refs_max": 16,
-        "streaming": True,
-    },
-    "banana": {
-        "id": "google/gemini-nano-banana-2.1",
-        "dialect": "banana",
-        "aspect_ratios": ["1:1", "1:4", "1:8", "2:3", "3:2", "3:4",
-                          "4:1", "4:3", "4:5", "5:4", "8:1", "9:16",
-                          "16:9", "21:9"],
-        "resolutions": ["1K", "2K", "4K"],
-        "resolution_default": "1K",
-        "n_max": 1,
-        "refs_max": 14,
-        "streaming": False,
-    },
-    # OpenRouter endpoint descriptor checked on 2026-11-05; generation and
-    # two-reference editing were exercised in the earlier application probe.
-    "grok": {
-        "id": "x-ai/grok-imagine-image-2.0",
-        "dialect": "paramset",
-        "aspect_ratios": ["1:1", "3:4", "4:3", "9:16", "16:9", "2:3",
-                          "3:2", "9:19.5", "19.5:9", "9:20", "20:9",
-                          "1:2", "2:1", "auto"],
-        "qualities": ["low", "medium"],
-        "resolutions": ["1K", "2K"],
-        "n_max": 1,
-        "refs_max": 3,
-        "streaming": False,
-    },
-    # OpenRouter endpoint descriptor checked on 2026-11-05. Its five-reference
-    # capacity is a request limit, not a guarantee of reference fidelity.
-    "mai": {
-        "id": "microsoft/mai-image-2.6",
-        "dialect": "paramset",
-        "aspect_ratios": ["1:1", "4:3", "3:4", "16:9", "9:16", "3:2",
-                          "2:3", "auto"],
-        "n_max": 1,
-        "refs_max": 5,
-        "streaming": False,
-    },
-}
-
-# Explicit 2.5 IDs stay pinned; ordinary aliases select the current 2.6 model.
-for _tier in ("sunburst", "flare"):
-    MODELS[f"{_tier}-2.5"] = {
-        key: value for key, value in MODELS[_tier].items() if key != "complexities"
-    }
-    MODELS[f"{_tier}-2.5"]["id"] = f"openai/gpt-image-2.5-{_tier}"
-
+# Endpoint parameters checked 2027-01-02. Supplemental controls (pixel_size,
+# markup, complexity) come from the Image API guide and provider allowlists.
+MODELS = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
 ALIASES = {m["id"]: name for name, m in MODELS.items()}
+SHORTCUTS = {"nano-banana-3": "banana", "banana-3": "banana"}
 
 
 class GenerationError(ValueError):
@@ -125,12 +45,39 @@ class GenerationError(ValueError):
 def resolve_model(value: str) -> str:
     if not isinstance(value, str):
         raise SystemExit("model must be a string (alias or full OpenRouter id).")
-    if value in MODELS:
-        return value
-    if value in ALIASES:
-        return ALIASES[value]
-    known = ", ".join([*MODELS, *ALIASES])
-    raise SystemExit(f"unknown model '{value}'. This skill supports: {known}.")
+    name = ALIASES.get(value, SHORTCUTS.get(value, value))
+    if name in MODELS:
+        return name
+    raise SystemExit(f"unknown model '{value}'. Run 'models' to list supported IDs.")
+
+
+def model_info(value: str | None, live: bool) -> dict:
+    """Read-only discovery. Never add a provider or change a paid request."""
+    if not live:
+        if value is None:
+            return {name: m["id"] for name, m in MODELS.items()}
+        return MODELS[resolve_model(value)]
+
+    route = API_URL + "/models"
+    if value is not None:
+        model_id = value if "/" in value else MODELS[resolve_model(value)]["id"]
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+", model_id) or ".." in model_id:
+            raise SystemExit("expected an author/model ID")
+        route += f"/{model_id}/endpoints"
+    try:
+        with urllib.request.urlopen(route, timeout=30) as response:
+            data = json.load(response)
+        if value is not None:
+            return data
+        remote = {m["id"]: m["supported_parameters"] for m in data["data"]}
+        return {
+            "untracked": [mid for mid in remote if mid not in ALIASES],
+            "missing": [mid for mid in ALIASES if mid not in remote],
+            "changed": {mid: remote[mid] for mid, alias in ALIASES.items()
+                        if mid in remote and remote[mid] != MODELS[alias]["parameters"]},
+        }
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(f"OpenRouter lookup failed for {route}: {exc}") from None
 
 
 def load_env():
@@ -149,6 +96,7 @@ def load_env():
 
 IMAGE_EXTENSIONS = {
     "image/png": (".png",),
+    "image/gif": (".gif",),
     "image/jpeg": (".jpg", ".jpeg"),
     "image/webp": (".webp",),
 }
@@ -162,10 +110,42 @@ def image_mime(raw: bytes) -> str:
         return "image/jpeg"
     if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP":
         return "image/webp"
-    raise GenerationError("image bytes must be PNG, JPEG, or WebP.")
+    if raw.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    raise GenerationError("image bytes must be PNG, JPEG, WebP, or GIF.")
 
 
-def data_url(path: Path) -> str:
+def dimensions(raw: bytes, mime: str) -> tuple[int, int]:
+    """Read encoded canvas dimensions for markup alignment, without decoding pixels."""
+    if mime == "image/png" and len(raw) >= 26 and raw[12:16] == b"IHDR":
+        return struct.unpack_from(">II", raw, 16)
+    if mime == "image/webp" and len(raw) >= 30:
+        kind = raw[12:16]
+        if kind == b"VP8X":
+            return int.from_bytes(raw[24:27], "little") + 1, int.from_bytes(raw[27:30], "little") + 1
+        if kind == b"VP8L":
+            packed = int.from_bytes(raw[21:25], "little")
+            return (packed & 16383) + 1, ((packed >> 14) & 16383) + 1
+        if kind == b"VP8 ":
+            w, h = struct.unpack_from("<HH", raw, 26)
+            return w & 16383, h & 16383
+    if mime == "image/jpeg":
+        pos = 2
+        while pos + 9 <= len(raw) and raw[pos] == 0xff:
+            marker = raw[pos + 1]
+            if marker == 0xff:
+                pos += 1
+                continue
+            if marker in (0xda, 0xd9):
+                break
+            if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc):
+                h, w = struct.unpack_from(">HH", raw, pos + 5)
+                return w, h
+            pos += 2 + int.from_bytes(raw[pos + 2:pos + 4], "big")
+    raise SystemExit("could not read reference image dimensions")
+
+
+def reference(path: Path, *, inspect_size=False, overlay=False):
     if not path.is_file():
         raise SystemExit(f"reference not found: {path}")
     raw = path.read_bytes()
@@ -173,114 +153,100 @@ def data_url(path: Path) -> str:
         mime = image_mime(raw)
     except GenerationError as exc:
         raise SystemExit(f"invalid reference {path}: {exc}") from None
-    return f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+    if mime == "image/gif":
+        raise SystemExit("GIF is output-only. Use PNG, JPEG or WebP references.")
+    if overlay and (mime != "image/png" or len(raw) < 26 or
+                    (raw[25] not in (4, 6) and b"tRNS" not in raw.split(b"IDAT", 1)[0])):
+        raise SystemExit("markup requires a transparent PNG overlay.")
+    size = dimensions(raw, mime) if inspect_size or overlay else None
+    url = f"data:{mime};base64,{base64.b64encode(raw).decode()}"
+    return {"type": "image_url", "image_url": {"url": url}}, size
 
 
-def build_request(model_name: str, prompt: str, aspect: str, quality: str | None,
+def data_url(path: Path) -> str:
+    return reference(path)[0]["image_url"]["url"]
+
+
+def build_request(model_name: str, prompt: str | None, aspect: str | None, quality: str | None,
                   resolution: str | None, background: str | None, n: int,
                   refs: list[Path], compression: int | None,
-                  output_format: str | None = None,
-                  complexity: str | None = None) -> dict:
-    """Validate against the model's declared parameter set, then build the body.
-
-    A model supports a parameter exactly when its MODELS entry declares the
-    matching key, so adding a model never requires a new branch here.
-    """
+                  output_format: str | None = None, complexity: str | None = None,
+                  *, size=None, frame_count=None, frame_duration_ms=None,
+                  markup=None) -> dict:
+    """Apply the same defaults and constraints to single requests and JSONL."""
     m = MODELS[model_name]
-
-    # ---- validation (errors before any network call) ----
-    if aspect not in m["aspect_ratios"]:
-        raise SystemExit(
-            f"{model_name} does not accept aspect_ratio '{aspect}'. Allowed: "
-            f"{', '.join(m['aspect_ratios'])}")
-    if type(n) is not int:
-        raise SystemExit("n must be an integer.")
-    if n < 1 or n > m["n_max"]:
-        raise SystemExit(
-            f"{model_name} returns at most n={m['n_max']} image(s) per request; got n={n}.")
-    if len(refs) > m["refs_max"]:
-        raise SystemExit(
-            f"{model_name} accepts at most {m['refs_max']} reference image(s); "
-            f"got {len(refs)}.")
+    params = m["parameters"]
+    body = {"model": m["id"], "n": n, **m.get("defaults", {})}
     if not isinstance(prompt, str) or not prompt.strip():
         raise SystemExit("prompt must be a non-empty string.")
-    if compression is not None and type(compression) is not int:
-        raise SystemExit("output_compression must be an integer.")
+    body["prompt"] = prompt
+    if type(n) is not int:
+        raise SystemExit("n must be an integer.")
+    if not params["n"]["min"] <= n <= params["n"]["max"]:
+        raise SystemExit(f"{model_name} accepts n from 1 to {params['n']['max']}.")
+    max_refs = params["input_references"]["max"]
+    if len(refs) > max_refs:
+        raise SystemExit(f"{model_name} accepts at most {max_refs} reference image(s).")
 
-    if quality is not None and "qualities" not in m:
-        hint = (f"Use --resolution ({'/'.join(m['resolutions'])}) instead. "
-                if "resolutions" in m else "")
-        raise SystemExit(
-            f"{model_name} has no 'quality' parameter. {hint}Drop --quality.")
-    if resolution is not None and "resolutions" not in m:
-        raise SystemExit(
-            f"{model_name} has no 'resolution' parameter — use --aspect and, "
-            f"where supported, --quality instead. Drop --resolution.")
-    if background is not None and "backgrounds" not in m:
-        raise SystemExit(
-            f"{model_name} has no background control and cannot produce "
-            "transparent images. Use sunburst/flare for that.")
-    if compression is not None and "compression_range" not in m:
-        raise SystemExit(f"{model_name} does not support output_compression.")
-    if output_format is not None:
-        if "output_formats" not in m:
-            raise SystemExit(f"{model_name} has no output_format control in this CLI.")
-        if output_format not in m["output_formats"]:
-            raise SystemExit(
-                f"{model_name} output_format must be png, jpeg, or webp. "
-                "GPT GIF/SVG output is unavailable through the OpenRouter Image API; "
-                "use a native API that supports the requested format.")
-        if background == "transparent" and output_format == "jpeg":
-            raise SystemExit("transparent background cannot use jpeg; choose png or webp.")
-    if complexity is not None:
-        if "complexities" not in m:
-            raise SystemExit(f"{model_name} does not support complexity in this CLI.")
-        if complexity not in m["complexities"]:
-            raise SystemExit("complexity must be low, medium, or high.")
+    if size is not None:
+        if not isinstance(size, str) or not re.fullmatch(r"[1-9][0-9]{0,8}x[1-9][0-9]{0,8}", size):
+            raise SystemExit("size must be WIDTHxHEIGHT in pixels. Use resolution for tiers.")
+        if "size" not in params and not m.get("pixel_size"):
+            raise SystemExit(f"{model_name} does not support pixel size in this CLI.")
+        if aspect is not None or resolution is not None:
+            raise SystemExit("use size alone, without aspect_ratio or resolution.")
+        w, h = map(int, size.split("x"))
+        if m["id"].startswith("openai/") and (w % 16 or h % 16 or max(w, h) > 3 * min(w, h)):
+            raise SystemExit("GPT size requires multiples of 16 and at most a 3:1 ratio.")
+        body["size"] = size
+    elif aspect is None and "aspect_ratio" in params:
+        aspect = "1:1"
 
-    if quality is not None and quality not in m["qualities"]:
-        raise SystemExit(
-            f"{model_name} does not accept quality '{quality}'. Allowed: "
-            f"{', '.join(m['qualities'])}")
-    if resolution is not None and resolution not in m["resolutions"]:
-        raise SystemExit(
-            f"{model_name} does not accept resolution '{resolution}'. Allowed: "
-            f"{', '.join(m['resolutions'])}")
-    if background is not None and background not in m["backgrounds"]:
-        raise SystemExit(f"unknown background '{background}'.")
-
-    body: dict = {"model": m["id"], "prompt": prompt, "aspect_ratio": aspect, "n": n}
-
-    if refs:
-        body["input_references"] = [
-            {"type": "image_url", "image_url": {"url": data_url(p)}} for p in refs
-        ]
-
-    if "qualities" in m:
-        value = quality if quality is not None else m.get("quality_default")
-        if value is not None:
-            body["quality"] = value
-    if "resolutions" in m:
-        value = resolution if resolution is not None else m.get("resolution_default")
-        if value is not None:
-            body["resolution"] = value
-    if background is not None and background != "auto":
-        body["background"] = background
+    for key, value in (("aspect_ratio", aspect), ("quality", quality),
+                       ("resolution", resolution), ("background", background),
+                       ("output_format", output_format)):
+        if value is None:
+            continue
+        if key not in params:
+            raise SystemExit(f"{model_name} does not support {key}.")
+        values = params[key]["values"]
+        if value not in values:
+            raise SystemExit(f"{model_name} {key} must be one of {', '.join(values)}.")
+        if (key, value) != ("background", "auto"):
+            body[key] = value
+    if background == "transparent" and output_format in ("jpeg", "gif"):
+        raise SystemExit(f"transparent background cannot use {output_format}. Choose PNG or WebP.")
     if compression is not None:
-        minimum, maximum = m["compression_range"]
-        if not minimum <= compression <= maximum:
-            raise SystemExit(
-                f"{model_name} output_compression must be between {minimum} "
-                f"and {maximum}; got {compression}.")
+        rule = params.get("output_compression")
+        if not rule:
+            raise SystemExit(f"{model_name} does not support output_compression.")
+        if type(compression) is not int or not rule["min"] <= compression <= rule["max"]:
+            raise SystemExit(f"output_compression must be an integer from {rule['min']} to {rule['max']}.")
         if output_format not in ("jpeg", "webp"):
-            raise SystemExit(
-                "output_compression requires explicit output_format jpeg or webp.")
+            raise SystemExit("output_compression requires explicit output_format jpeg or webp.")
         body["output_compression"] = compression
-    if output_format is not None:
-        body["output_format"] = output_format
     if complexity is not None:
+        if complexity not in m.get("complexity", []):
+            raise SystemExit(f"unsupported complexity for {model_name}.")
         body["provider"] = {"options": {"openai": {"complexity": complexity}}}
-
+    for key, value, low, high in (("frame_count", frame_count, 2, 64),
+                                  ("frame_duration_ms", frame_duration_ms, 20, 2000)):
+        if value is not None:
+            if output_format != "gif" or type(value) is not int or not low <= value <= high:
+                raise SystemExit(f"{key} requires GIF output and an integer from {low} to {high}.")
+            body[key] = value
+    if markup is not None:
+        if not m.get("markup") or not refs or not isinstance(markup, str) or not markup.strip():
+            raise SystemExit("markup requires GPT Image 2.6, a reference and a PNG overlay path.")
+        if Path(markup).resolve() == refs[0].resolve():
+            raise SystemExit("markup must be separate from the first reference.")
+    for i, path in enumerate(refs):
+        entry, dims = reference(path, inspect_size=i == 0 and markup is not None)
+        body.setdefault("input_references", []).append(entry)
+        if i == 0 and markup is not None:
+            body["markup"], overlay_dims = reference(Path(markup), overlay=True)
+            if overlay_dims != dims:
+                raise SystemExit("markup dimensions must match the first reference.")
     return body
 
 
@@ -320,7 +286,7 @@ def check_output_targets(targets: list[Path]):
             raise SystemExit(f"output parent is not a directory: {parent}")
 
 
-def reserved_outputs(out: Path, count: int) -> list[Path]:
+def reserved_outputs(out: Path, count: int, transparent=False) -> list[Path]:
     meta = out.with_suffix(".json")
     if str(out.resolve()).casefold() == str(meta.resolve()).casefold():
         raise SystemExit("image output would overwrite its .json metadata; use an image filename.")
@@ -330,6 +296,8 @@ def reserved_outputs(out: Path, count: int) -> list[Path]:
     suffixes = [suffix for values in IMAGE_EXTENSIONS.values() for suffix in values]
     candidates = [path.with_suffix(suffix) for path in images for suffix in suffixes]
     targets = list(dict.fromkeys([*images, *candidates, meta]))
+    if transparent:
+        targets.extend(preview_path(image) for image in images)
     check_output_targets(targets)
     return targets
 
@@ -376,7 +344,7 @@ def save_images(resp: dict, out: Path, paths: list[Path] | None = None) -> list[
     return paths
 
 
-def write_meta(out: Path, body: dict, resp: dict, elapsed: float, paths: list[Path]):
+def write_meta(out: Path, body: dict, resp: dict, elapsed: float, paths: list[Path], reviews=None):
     meta = {
         "provider": "openrouter",
         "request_model": body["model"],
@@ -392,24 +360,52 @@ def write_meta(out: Path, body: dict, resp: dict, elapsed: float, paths: list[Pa
         },
         "elapsed_seconds": round(elapsed, 1),
     }
+    if reviews:
+        meta["reviews"] = reviews
     write_json(out.with_suffix(".json"), meta)
 
 
-def execute_request(body: dict, out: Path, timeout: int) -> dict:
+def execute_request(body: dict, out: Path, timeout: int, *, compare=None) -> dict:
     """Attempt once; retain known costs and saved paths even when saving fails."""
     result = {"status": "ok", "outputs": [], "cost": None}
+    transparent = body.get("background") == "transparent"
+    if transparent or compare is not None:
+        require_decoder()
     paths = []
     started = time.monotonic()
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         resp = call_api(body, timeout)
         if isinstance(resp, dict) and isinstance(resp.get("usage"), dict):
-            result["cost"] = resp["usage"].get("cost")
+            cost = resp["usage"].get("cost")
+            if type(cost) in (int, float) and math.isfinite(cost):
+                result["cost"] = cost
+        # A provider must not write numbered variants outside the preflight reservation.
+        items = resp.get("data") if isinstance(resp, dict) else None
+        if isinstance(items, list) and len(items) > body.get("n", 1):
+            raise GenerationError("provider returned more images than requested")
         save_images(resp, out, paths)
-        write_meta(out, body, resp, time.monotonic() - started, paths)
+        reviews = []
+        if transparent or compare is not None:
+            reviews = [inspect_image(p, transparent=transparent, compare=compare,
+                                     preview=preview_path(p) if transparent else None)
+                       for p in paths]
+            result["reviews"] = reviews
+        write_meta(out, body, resp, time.monotonic() - started, paths, reviews)
+        errors = [f"{r['path']}: {error}" for r in reviews for error in r["errors"]]
+        if errors:
+            if any(r.get("error_type") == "output" for r in reviews):
+                raise OSError(" | ".join(errors))
+            raise GenerationError("image review failed: " + " | ".join(errors))
+        if compare is not None and paths[0].suffix.lower() == ".gif":
+            raise GenerationError("a session requires an editable still")
+
+        if body.get("output_format") == "gif" and any(p.suffix.lower() != ".gif" for p in paths):
+            raise GenerationError("requested GIF but received non-GIF output. Check saved paths.")
     except urllib.error.HTTPError as exc:
-        result.update(status=f"HTTP {exc.code}: {exc.read(200).decode(errors='replace')}",
-                      error_type="http")
+        with exc:
+            result.update(status=f"HTTP {exc.code}: {exc.read(200).decode(errors='replace')}",
+                          error_type="http")
     except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException) as exc:
         result.update(status=f"network error: {exc}", error_type="network")
     except (json.JSONDecodeError, UnicodeError) as exc:
@@ -428,7 +424,7 @@ def execute_request(body: dict, out: Path, timeout: int) -> dict:
 BATCH_FIELDS = {
     "name", "model", "prompt", "aspect_ratio", "aspect", "quality", "resolution",
     "n", "background", "images", "output_compression",
-    "output_format", "complexity",
+    "output_format", "complexity", "size", "frame_count", "frame_duration_ms", "markup",
 }
 
 
@@ -442,8 +438,6 @@ def prepare_batch_job(job: dict, line_number: int, out_dir: Path) -> dict:
     for field, value in job.items():
         if value is None:
             raise SystemExit(f"{field} cannot be null; omit it to use the default.")
-    if "prompt" not in job:
-        raise SystemExit("prompt is required.")
     if "aspect_ratio" in job and "aspect" in job and job["aspect_ratio"] != job["aspect"]:
         raise SystemExit("conflicting aspect_ratio and legacy aspect values; use aspect_ratio.")
 
@@ -460,8 +454,8 @@ def prepare_batch_job(job: dict, line_number: int, out_dir: Path) -> dict:
         raise SystemExit("images must be a list of non-empty reference path strings.")
     body = build_request(
         model_name,
-        job["prompt"],
-        job.get("aspect_ratio", job.get("aspect", "1:1")),
+        job.get("prompt"),
+        job.get("aspect_ratio", job.get("aspect")),
         job.get("quality"),
         job.get("resolution"),
         job.get("background"),
@@ -470,6 +464,8 @@ def prepare_batch_job(job: dict, line_number: int, out_dir: Path) -> dict:
         job.get("output_compression"),
         job.get("output_format"),
         job.get("complexity"),
+        size=job.get("size"), markup=job.get("markup"),
+        frame_count=job.get("frame_count"), frame_duration_ms=job.get("frame_duration_ms"),
     )
     return {"line": line_number, "name": name, "model_alias": model_name,
             "request": body, "outputs": [str(p) for p in output_paths(
@@ -490,7 +486,8 @@ def preflight_batch(input_path: Path, out_dir: Path) -> list[dict]:
                 job = json.loads(line)
                 prepared = prepare_batch_job(job, line_number, out_dir)
                 out = out_dir / f"{prepared['name']}.png"
-                for target in reserved_outputs(out, prepared["request"]["n"]):
+                body = prepared["request"]
+                for target in reserved_outputs(out, body["n"], body.get("background") == "transparent"):
                     key = str(target.resolve()).casefold()
                     if key in reserved:
                         raise SystemExit(f"output collision at {target} with {reserved[key]}.")
@@ -509,6 +506,8 @@ def run_batch(input_path: Path, out_dir: Path, timeout: int, dry_run: bool = Fal
         print(json.dumps({"jobs": jobs}, ensure_ascii=False, indent=1))
         return 0
 
+    if any(job["request"].get("background") == "transparent" for job in jobs):
+        require_decoder()
     out_dir.mkdir(parents=True, exist_ok=True)
     print(f"batch: {len(jobs)} job(s)")
 
@@ -537,34 +536,47 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    def add_common(p):
-        p.add_argument("--model", default="sunburst",
-                       help="sunburst | flare | banana | grok | mai (or full OpenRouter id)")
+    models = sub.add_parser("models", help="list aliases or inspect model capabilities")
+    models.add_argument("--model", help="alias or full ID, including untracked IDs with --live")
+    models.add_argument("--live", action="store_true", help="GET catalog changes or provider endpoints")
+
+    inspect = sub.add_parser("inspect", help="check a local still or compare its alpha with a reference")
+    inspect.add_argument("--image", type=Path, required=True)
+    inspect.add_argument("--compare-to", type=Path)
+    inspect.add_argument("--require-transparent", action="store_true")
+    inspect.add_argument("--preview", type=Path, help="write a new black/white proof PNG")
+
+    history = sub.add_parser("session", help="show version history or select an earlier base")
+    history.add_argument("directory")
+    history.add_argument("--checkout", metavar="VERSION")
+
+    for command, help_text in (("generate", "text-to-image"), ("edit", "reference-guided edit")):
+        p = sub.add_parser(command, help=help_text)
+        p.add_argument("--model", help="alias or full ID (default sunburst, inherited in sessions)")
         p.add_argument("--prompt")
         p.add_argument("--prompt-file")
-        p.add_argument("--aspect", default="1:1", help="aspect_ratio, e.g. 16:9")
+        p.add_argument("--aspect", help="aspect_ratio, default 1:1 where supported")
+        p.add_argument("--size", help="WIDTHxHEIGHT pixels instead of aspect and resolution")
+        p.add_argument("--quality")
+        p.add_argument("--resolution", help="case-sensitive tier, e.g. 2K")
+        p.add_argument("--background")
         p.add_argument("--n", type=int, default=1)
-        p.add_argument("--output-format", help="png|jpeg|webp (GPT models only)")
+        p.add_argument("--output-format", help="png|jpeg|webp|gif where supported")
+        p.add_argument("--output-compression", type=int)
         p.add_argument("--complexity", help="low|medium|high (GPT 2.6 planning effort)")
-        p.add_argument("--image", action="append", default=[],
-                       help="reference image (repeatable)")
-        p.add_argument("--out", required=True)
+        p.add_argument("--frame-count", type=int, help="GIF frames (2–64, subject to model limits)")
+        p.add_argument("--frame-duration-ms", type=int, help="GIF frame duration (20–2000 ms)")
+        p.add_argument("--markup", help="transparent PNG overlay on first reference (GPT 2.6)")
+        p.add_argument("--image", action="append", default=[], help="reference image (repeatable)")
+        destination = p.add_mutually_exclusive_group(required=True)
+        destination.add_argument("--out", help="standalone output path")
+        destination.add_argument("--session", help="directory for versioned stills")
+        p.add_argument("--from-version", help="branch from e.g. v002 within a session")
+        p.add_argument("--keep", action="append", default=[], help="persistent session instruction (repeatable)")
+        p.add_argument("--reset-keep", action="store_true", help="drop inherited preservation instructions")
+        p.add_argument("--with-original", action="store_true", help="add original source after session base")
         p.add_argument("--timeout", type=int, default=600)
         p.add_argument("--dry-run", action="store_true")
-
-    g = sub.add_parser("generate", help="text-to-image")
-    add_common(g)
-    g.add_argument("--quality", help="auto|low|medium|high|xhigh|max (GPT), low|medium (grok)")
-    g.add_argument("--resolution", help="1K|2K|4K (banana), 1K|2K (grok)")
-    g.add_argument("--background", help="transparent|opaque (GPT models)")
-    g.add_argument("--output-compression", type=int)
-
-    e = sub.add_parser("edit", help="reference-guided edit / composite")
-    add_common(e)
-    e.add_argument("--quality")
-    e.add_argument("--resolution")
-    e.add_argument("--background")
-    e.add_argument("--output-compression", type=int)
 
     b = sub.add_parser("batch", help="run jobs from a JSONL file")
     b.add_argument("--input", required=True)
@@ -574,7 +586,28 @@ def main():
                    help="validate all jobs and print requests without calling the API or writing outputs")
 
     args = parser.parse_args()
-    load_env()
+    if args.command == "models":
+        print(json.dumps(model_info(args.model, args.live), ensure_ascii=False, indent=2))
+        return
+    if args.command == "inspect":
+        require_decoder()
+        if args.preview:
+            if args.preview.suffix.lower() != ".png" or args.preview.exists() or args.preview.is_symlink():
+                raise SystemExit("--preview requires a new .png path")
+            args.preview.parent.mkdir(parents=True, exist_ok=True)
+        report = inspect_image(args.image, transparent=args.require_transparent,
+                               compare={"reference": args.compare_to} if args.compare_to else None,
+                               preview=args.preview)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        if report["errors"]:
+            raise SystemExit(1)
+        return
+    if args.command == "session":
+        print(json.dumps(edit_session.history(args.directory, args.checkout, write_json),
+                         ensure_ascii=False, indent=2))
+        return
+    if not args.dry_run:
+        load_env()
 
     if args.command == "batch":
         code = run_batch(Path(args.input), Path(args.out_dir), args.timeout, args.dry_run)
@@ -582,29 +615,37 @@ def main():
             raise SystemExit(code)
         return
 
-    model_name = resolve_model(args.model)
-    if args.prompt_file:
-        prompt = Path(args.prompt_file).read_text()
-    elif args.prompt:
-        prompt = args.prompt
-    else:
-        raise SystemExit("provide --prompt or --prompt-file.")
-
+    prompt = Path(args.prompt_file).read_text() if args.prompt_file else args.prompt
     refs = [Path(p) for p in args.image]
+    job = edit_session.plan(args, prompt, refs, resolve_model)
+    model_name = resolve_model(args.model if args.model is not None else "sunburst")
+    if job and job["entry"]["keep"]:
+        prompt += "\nPreserve:\n- " + "\n- ".join(job["entry"]["keep"])
     body = build_request(
         model_name, prompt, args.aspect, args.quality, args.resolution,
         args.background, args.n, refs, args.output_compression,
-        args.output_format, args.complexity)
-    out = Path(args.out)
-    reserved_outputs(out, body["n"])
+        args.output_format, args.complexity, size=args.size, markup=args.markup,
+        frame_count=args.frame_count, frame_duration_ms=args.frame_duration_ms)
+    if args.command == "edit" and not refs:
+        raise SystemExit("edit requires --image or an existing session")
+    out = job["output"] if job else Path(args.out)
+    reserved_outputs(out, body["n"], body.get("background") == "transparent")
 
     if args.dry_run:
         print(json.dumps({"model_alias": model_name, "request": body,
+                          **({"session": job["entry"]} if job else {}),
                           "outputs": [str(p) for p in output_paths(out, body["n"])]},
                          ensure_ascii=False, indent=1))
         return
 
-    result = execute_request(body, out, args.timeout)
+    if job:
+        result = edit_session.submit(job, body, args.timeout, execute_request, write_json)
+        print(f"session {job['entry']['version']} (current: {job['state']['current']}, "
+              f"known cost: ${job['state']['known_cost']}, unknown: {job['state']['unknown_cost_count']})")
+    else:
+        result = execute_request(body, out, args.timeout)
+    if result.get("reviews"):
+        print(json.dumps(result["reviews"], ensure_ascii=False))
     if result["status"] != "ok":
         raise SystemExit(f"{result['status']} (reported cost: {result['cost']}; saved: {result['outputs']})")
     print(f"saved {len(result['outputs'])} image(s) in {result['elapsed_seconds']:.0f}s (${result['cost']}):")
@@ -613,4 +654,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except OSError as exc:
+        raise SystemExit(f"local I/O failure: {exc}") from None
